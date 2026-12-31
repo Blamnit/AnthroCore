@@ -61,6 +61,18 @@ else()
 	)
 
 	FetchContent_MakeAvailable(fmt spdlog mmio CommonLibF4)
+
+	# Compatibility fix for MSVC 14.52+ (VS 2026) strict C++23 P2266R3 implicit-move on return:
+	# upstream CommonLibF4 hkVector4.h:136 returns a local variable by non-const reference.
+	set(_HK_VEC4 "${commonlibf4_SOURCE_DIR}/CommonLibF4/include/RE/Havok/hkVector4.h")
+	if(EXISTS "${_HK_VEC4}")
+		file(READ "${_HK_VEC4}" _HK_VEC4_SRC)
+		string(REPLACE "hkVector4f& GetNormalized()" "hkVector4f GetNormalized()" _HK_VEC4_PATCHED "${_HK_VEC4_SRC}")
+		if(NOT _HK_VEC4_PATCHED STREQUAL _HK_VEC4_SRC)
+			file(WRITE "${_HK_VEC4}" "${_HK_VEC4_PATCHED}")
+			message(STATUS "AnthroCore: Patched CommonLibF4 hkVector4.h GetNormalized() for MSVC C++23")
+		endif()
+	endif()
 endif()
 
 target_link_libraries(CommonLibF4 PUBLIC fmt::fmt)
@@ -88,6 +100,7 @@ target_compile_definitions(
 		UNICODE
 		_UNICODE
 		NOMINMAX
+		_SILENCE_CXX23_ALIGNED_STORAGE_DEPRECATION_WARNING
 )
 
 if(MSVC)
