@@ -24,6 +24,7 @@ namespace AnthroCore
 		}
 
 		void InstallSink();
+		void CheckForConflictingPlayerEsps();
 		void ResetSessionState();
 		void UpdateOnMainThread(float a_delta);
 
@@ -49,6 +50,7 @@ namespace AnthroCore
 		RacePicker() = default;
 
 		[[nodiscard]] bool IsInMQ101MirrorWindow() const;
+		void ShowConflictWarningIfNeeded();
 		void ShowMQ101MirrorHeadsUp();
 		void ShowSpeciesPage(bool a_forSpouse, std::size_t a_pageIdx);
 		void ApplyChosenSpecies();
@@ -60,10 +62,13 @@ namespace AnthroCore
 		bool _sinkInstalled{ false };
 		bool _headsUpShownThisSession{ false };
 		bool _userSkippedMQ101{ false };
+		bool _pickerDisabledForLaunch{ false };
+		bool _conflictWarningShown{ false };
 		bool _standaloneMode{ false };
 		bool _reopenLooksMenuAfterSwap{ false };
 		float _delayTimer{ 0.0f };
 
+		std::vector<std::string> _conflictingPlayerEspLines;
 		RE::TESRace* _selectedPlayerRace{ nullptr };
 		RE::TESRace* _selectedSpouseRace{ nullptr };
 

@@ -4,6 +4,7 @@ namespace AnthroCore
 {
 	namespace
 	{
+		constexpr std::uint32_t kPlayerNpcFormID = 0x00000007u;
 		constexpr std::uint32_t kMQ101QuestFormID = 0x0001ED86u;
 		constexpr std::uint32_t kSpouseMaleNpcFormID = 0x000A7D34u;
 		constexpr std::uint32_t kSpouseFemaleNpcFormID = 0x000A7D35u;
@@ -95,6 +96,115 @@ namespace AnthroCore
 		}
 	}
 
+	void RacePicker::CheckForConflictingPlayerEsps()
+	{
+		const auto& reg = RaceRegistry::GetSingleton();
+		if (!reg.GetConfig().enableMirrorSpeciesPicker) {
+			return;
+		}
+		auto* humanRace = reg.GetHumanRace();
+		if (!humanRace) {
+			return;
+		}
+
+		struct TargetCheck
+		{
+			std::uint32_t formID;
+			const char* label;
+		};
+		constexpr std::array<TargetCheck, 3> kChecks = { {
+			{ kPlayerNpcFormID, "Player" },
+			{ kSpouseMaleNpcFormID, "Nate (MQ101 Spouse)" },
+			{ kSpouseFemaleNpcFormID, "Nora (MQ101 Spouse)" },
+		} };
+
+		std::vector<std::string> findings;
+		std::unordered_set<std::string> seen;
+
+		for (const auto& chk : kChecks) {
+			const auto* npc = RE::TESForm::GetFormByID<RE::TESNPC>(chk.formID);
+			if (!npc) continue;
+			const auto* npcRace = npc->formRace;
+			if (!npcRace || npcRace == humanRace) continue;
+
+			const auto* winFile = npc->GetFile(-1);
+			const std::string pluginName = (winFile && winFile->filename[0]) ? winFile->filename : "Unknown.esp";
+			const char* raceName = npcRace->GetFullName();
+			const std::string raceDisp = (raceName && raceName[0])
+				? std::string(raceName)
+				: (npcRace->formEditorID.c_str() ? npcRace->formEditorID.c_str() : "CustomRace");
+
+			const std::string key = pluginName + "|" + raceDisp;
+			if (seen.insert(key).second) {
+				findings.push_back(fmt::format("- {} ({} -> {})", pluginName, chk.label, raceDisp));
+			}
+			F4SE::log::warn(
+				"Conflicting Player/Spouse override detected: {} overrides {} (0x{:08X}) to {}",
+				pluginName, chk.label, chk.formID, raceDisp);
+		}
+
+		if (findings.empty()) {
+			return;
+		}
+
+		{
+			std::scoped_lock lk(_mutex);
+			_conflictingPlayerEspLines = std::move(findings);
+		}
+
+		// If MainMenu is already open at kGameDataReady, show warning immediately;
+		// otherwise MenuOpenCloseEvent will show it the instant MainMenu opens.
+		if (auto* ui = RE::UI::GetSingleton(); ui && ui->GetMenuOpen("MainMenu")) {
+			ShowConflictWarningIfNeeded();
+		}
+	}
+
+	void RacePicker::ShowConflictWarningIfNeeded()
+	{
+		std::vector<std::string> lines;
+		{
+			std::scoped_lock lk(_mutex);
+			if (_conflictWarningShown || _conflictingPlayerEspLines.empty()) {
+				return;
+			}
+			_conflictWarningShown = true;
+			lines = _conflictingPlayerEspLines;
+		}
+
+		auto* mgr = RE::MessageMenuManager::GetSingleton();
+		if (!mgr) {
+			return;
+		}
+
+		std::string body =
+			"AnthroCore detected active plugin(s) overriding the Player or MQ101 Spouse race:\n\n";
+		for (const auto& ln : lines) {
+			body += ln + "\n";
+		}
+		body +=
+			"\nAnthroCore's built-in species picker replaces Player-override ESPs.\n"
+			"Please disable Player-override ESPs (keep your main race ESPs enabled) to avoid MQ101 mirror issues.";
+
+		auto* cb = new LambdaMessageCallback([this](std::uint8_t a_btn) {
+			if (a_btn == 1) {
+				std::scoped_lock lk(_mutex);
+				_pickerDisabledForLaunch = true;
+				F4SE::log::info("User chose to disable AnthroCore mirror picker for this session due to Player-override ESP");
+			}
+		});
+
+		mgr->Create(
+			"AnthroCore - Player Race ESP Conflict",
+			body.c_str(),
+			cb,
+			RE::WARNING_TYPES::kInGameMessage,
+			"Continue Anyway",
+			"Disable Picker (This Session)",
+			nullptr,
+			nullptr,
+			true);
+	}
+
 	void RacePicker::ResetSessionState()
 	{
 		std::scoped_lock lk(_mutex);
@@ -122,6 +232,11 @@ namespace AnthroCore
 		const RE::MenuOpenCloseEvent& a_event,
 		RE::BSTEventSource<RE::MenuOpenCloseEvent>*)
 	{
+		if (a_event.menuName == "MainMenu" && a_event.opening) {
+			ShowConflictWarningIfNeeded();
+			return RE::BSEventNotifyControl::kContinue;
+		}
+
 		if (a_event.menuName != "LooksMenu") {
 			return RE::BSEventNotifyControl::kContinue;
 		}
@@ -132,6 +247,9 @@ namespace AnthroCore
 		}
 
 		std::scoped_lock lk(_mutex);
+		if (_pickerDisabledForLaunch) {
+			return RE::BSEventNotifyControl::kContinue;
+		}
 		if (a_event.opening) {
 			// Mirror #1 opening in MQ101 -> show blocking modal heads-up right over the mirror
 			if (!_headsUpShownThisSession && _stage == Stage::kIdle && IsInMQ101MirrorWindow()) {

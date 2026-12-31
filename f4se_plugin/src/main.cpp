@@ -168,6 +168,7 @@ namespace
 			AnthroCore::RaceRegistry::GetSingleton().LoadOptionalConfig();
 			AnthroCore::RaceRegistry::GetSingleton().DiscoverAndPatchAll();
 			AnthroCore::RacePicker::GetSingleton().InstallSink();
+			AnthroCore::RacePicker::GetSingleton().CheckForConflictingPlayerEsps();
 			AnthroCore::RuntimeController::GetSingleton().InstallSinks();
 			PlayerUpdateHook::Install();
 			break;
