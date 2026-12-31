@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BodyBuildManager.h"
 #include "NifAnatomy.h"
 
 namespace AnthroCore
@@ -12,6 +13,10 @@ namespace AnthroCore
 		bool enableTailSway{ true };
 		bool enableUnrefittedHeadgearLog{ true };
 		bool dumpDiscoveredJson{ true };
+		// Strictly OPT-IN per-race body build & height offsets (disabled by default)
+		bool enableRaceHeightScaling{ false };
+		bool enableRaceBodyOffsets{ false };
+		float bodyOffsetScale{ 1.0f };
 		float tailSwayAmplitudeDeg{ 3.5f };
 		std::unordered_set<std::string> excludedRaceEdids;
 	};
@@ -33,6 +38,9 @@ namespace AnthroCore
 
 		// Auto-discovered auxiliary biped slot indices (0..31, where slotNum = 30 + idx, e.g. 28 => Slot 58)
 		std::vector<std::uint32_t> tailSlotIndices;
+
+		// Optional resolved build profile (populated for query/BodyGen; only mutates height if opted in)
+		RaceBuildProfile buildProfile;
 
 		[[nodiscard]] const AnatomicalFingerprint& BestAnatomy(bool a_isFemale) const noexcept
 		{

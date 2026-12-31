@@ -73,6 +73,59 @@ namespace
 		AnthroCore::RuntimeController::GetSingleton().SetManualTailHidden(a_actor->GetFormID(), a_hidden);
 	}
 
+	bool Papyrus_IsRaceBodyOffsetsEnabled(std::monostate)
+	{
+		return AnthroCore::RaceRegistry::GetSingleton().GetConfig().enableRaceBodyOffsets;
+	}
+
+	RE::BSFixedString Papyrus_GetRaceArchetype(std::monostate, RE::Actor* a_actor)
+	{
+		if (!a_actor) return "neutral";
+		const auto* dr = AnthroCore::RaceRegistry::GetSingleton().FindRace(a_actor->race);
+		return dr ? RE::BSFixedString(dr->buildProfile.archetype) : RE::BSFixedString("neutral");
+	}
+
+	float Papyrus_GetRaceHeightScale(std::monostate, RE::Actor* a_actor)
+	{
+		if (!a_actor) return 1.0f;
+		const auto* dr = AnthroCore::RaceRegistry::GetSingleton().FindRace(a_actor->race);
+		return dr ? dr->buildProfile.heightScale : 1.0f;
+	}
+
+	std::vector<RE::BSFixedString> Papyrus_GetRaceMorphNames(std::monostate, RE::Actor* a_actor, bool a_isFemale)
+	{
+		std::vector<RE::BSFixedString> out;
+		if (!a_actor) return out;
+		const auto& reg = AnthroCore::RaceRegistry::GetSingleton();
+		const auto* dr = reg.FindRace(a_actor->race);
+		if (!dr) return out;
+		const bool allow = reg.GetConfig().enableRaceBodyOffsets || (dr->buildProfile.source == "xml_preset");
+		if (!allow) return out;
+		const auto& list = a_isFemale ? dr->buildProfile.femaleMorphs : dr->buildProfile.maleMorphs;
+		out.reserve(list.size());
+		for (const auto& m : list) {
+			out.emplace_back(m.name);
+		}
+		return out;
+	}
+
+	std::vector<float> Papyrus_GetRaceMorphValues(std::monostate, RE::Actor* a_actor, bool a_isFemale)
+	{
+		std::vector<float> out;
+		if (!a_actor) return out;
+		const auto& reg = AnthroCore::RaceRegistry::GetSingleton();
+		const auto* dr = reg.FindRace(a_actor->race);
+		if (!dr) return out;
+		const bool allow = reg.GetConfig().enableRaceBodyOffsets || (dr->buildProfile.source == "xml_preset");
+		if (!allow) return out;
+		const auto& list = a_isFemale ? dr->buildProfile.femaleMorphs : dr->buildProfile.maleMorphs;
+		out.reserve(list.size());
+		for (const auto& m : list) {
+			out.push_back(m.value);
+		}
+		return out;
+	}
+
 	bool F4SEAPI RegisterPapyrusFunctions(RE::BSScript::IVirtualMachine* a_vm)
 	{
 		if (!a_vm) return false;
@@ -85,6 +138,11 @@ namespace
 		a_vm->BindNativeMethod(kScript, "GetEyeHeightZ", Papyrus_GetEyeHeightZ, true);
 		a_vm->BindNativeMethod(kScript, "GetPrimaryTailSlot", Papyrus_GetPrimaryTailSlot, true);
 		a_vm->BindNativeMethod(kScript, "SetTailHidden", Papyrus_SetTailHidden, true);
+		a_vm->BindNativeMethod(kScript, "IsRaceBodyOffsetsEnabled", Papyrus_IsRaceBodyOffsetsEnabled, true);
+		a_vm->BindNativeMethod(kScript, "GetRaceArchetype", Papyrus_GetRaceArchetype, true);
+		a_vm->BindNativeMethod(kScript, "GetRaceHeightScale", Papyrus_GetRaceHeightScale, true);
+		a_vm->BindNativeMethod(kScript, "GetRaceMorphNames", Papyrus_GetRaceMorphNames, true);
+		a_vm->BindNativeMethod(kScript, "GetRaceMorphValues", Papyrus_GetRaceMorphValues, true);
 		F4SE::log::info("Registered AnthroCore_Native Papyrus bindings");
 		return true;
 	}

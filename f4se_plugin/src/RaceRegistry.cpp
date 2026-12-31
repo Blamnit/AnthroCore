@@ -142,7 +142,13 @@ namespace AnthroCore
 			else if (key == "enabletailsway") _config.enableTailSway = asBool;
 			else if (key == "enableunrefittedheadgearlog") _config.enableUnrefittedHeadgearLog = asBool;
 			else if (key == "dumpdiscoveredjson") _config.dumpDiscoveredJson = asBool;
-			else if (key == "tailswayamplitudedeg") {
+			else if (key == "enableraceheightscaling") _config.enableRaceHeightScaling = asBool;
+			else if (key == "enableracebodyoffsets") _config.enableRaceBodyOffsets = asBool;
+			else if (key == "bodyoffsetscale") {
+				try {
+					_config.bodyOffsetScale = std::clamp(std::stof(val), 0.0f, 2.0f);
+				} catch (...) {}
+			} else if (key == "tailswayamplitudedeg") {
 				try {
 					_config.tailSwayAmplitudeDeg = std::clamp(std::stof(val), 0.0f, 15.0f);
 				} catch (...) {}
@@ -150,9 +156,10 @@ namespace AnthroCore
 				_config.excludedRaceEdids.insert(ToLower(val));
 			}
 		}
-		F4SE::log::info("Loaded optional AnthroCore.ini (whitelist={}, tailPA={}, tailGib={}, tailSway={})",
-			_config.enableArmaWhitelist, _config.enableTailPowerArmorHide,
-			_config.enableTailGibHide, _config.enableTailSway);
+		F4SE::log::info(
+			"Loaded optional AnthroCore.ini (whitelist={}, tailPA={}, tailGib={}, heightScale={}, bodyOffsets={}, scale={:.2f})",
+			_config.enableArmaWhitelist, _config.enableTailPowerArmorHide, _config.enableTailGibHide,
+			_config.enableRaceHeightScaling, _config.enableRaceBodyOffsets, _config.bodyOffsetScale);
 	}
 
 	void RaceRegistry::DiscoverAndPatchAll()
@@ -203,6 +210,20 @@ namespace AnthroCore
 			rec->headNifMale = headM;
 			rec->eyesNifMale = eyesM;
 			rec->tailSlotIndices = DiscoverTailSlotIndices(race);
+			const char* fullName = race->GetFullName();
+			rec->buildProfile = BodyBuildManager::GetSingleton().ResolveForRace(
+				rec->edid,
+				fullName ? fullName : "",
+				_config.bodyOffsetScale);
+
+			// Strictly opt-in: only mutate TESRace height when EnableRaceHeightScaling = true (or explicit XML preset height)
+			if (_config.enableRaceHeightScaling && std::fabs(rec->buildProfile.heightScale - 1.0f) > 1e-3f) {
+				race->data.height[0] *= rec->buildProfile.heightScale;
+				race->data.height[1] *= rec->buildProfile.heightScale;
+				F4SE::log::info(
+					"  Applied opt-in height scale {:.2f}x ({}/{}) to {}",
+					rec->buildProfile.heightScale, rec->buildProfile.archetype, rec->buildProfile.source, rec->edid);
+			}
 
 			if (customF) {
 				rec->anatomyFemale = AnalyzeHeadAndEyes(headF, eyesF);

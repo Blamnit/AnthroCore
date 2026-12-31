@@ -202,11 +202,62 @@ def write_nif(nf: NifFile, out_path: str):
     open(out_path, "wb").write(out)
 
 
+def inject_bodytri_extradata(nf: NifFile, tri_rel_path: str) -> bool:
+    """
+    Ensure the root NiNode carries a NiStringExtraData block named 'BODYTRI' pointing to
+    the BodySlide morphs .tri (so LooksMenu/f4ee morphs naked bodies right alongside outfits).
+    Appending at the end of nf.blocks preserves 100% of existing block indices untouched.
+    """
+    if not tri_rel_path:
+        return False
+
+    # Update existing BODYTRI extra data if already present
+    for i in range(nf.num_blocks):
+        if nf.block_type(i) == "NiStringExtraData" and len(nf.blocks[i]) >= 8:
+            n_idx, v_idx = struct.unpack_from("<ii", nf.blocks[i], 0)
+            if nf.get_string(n_idx) == "BODYTRI":
+                if 0 <= v_idx < len(nf.strings):
+                    nf.strings[v_idx] = tri_rel_path
+                else:
+                    new_v = len(nf.strings)
+                    nf.strings.append(tri_rel_path)
+                    nf.blocks[i] = struct.pack("<ii", n_idx, new_v)
+                return True
+
+    # Ensure NiStringExtraData exists in block_types
+    if "NiStringExtraData" in nf.block_types:
+        bt_idx = nf.block_types.index("NiStringExtraData")
+    else:
+        bt_idx = len(nf.block_types)
+        nf.block_types.append("NiStringExtraData")
+
+    name_idx = nf.strings.index("BODYTRI") if "BODYTRI" in nf.strings else len(nf.strings)
+    if name_idx == len(nf.strings):
+        nf.strings.append("BODYTRI")
+    val_idx = len(nf.strings)
+    nf.strings.append(tri_rel_path)
+
+    new_block_idx = len(nf.blocks)
+    nf.blocks.append(struct.pack("<ii", name_idx, val_idx))
+    nf.block_type_indices.append(bt_idx)
+    nf.num_blocks = len(nf.blocks)
+
+    # Insert new_block_idx into root NiNode (block 0) extra_data_list
+    b0 = bytearray(nf.blocks[0])
+    num_ex = struct.unpack_from("<I", b0, 4)[0]
+    insert_pos = 8 + 4 * num_ex
+    struct.pack_into("<I", b0, 4, num_ex + 1)
+    b0[insert_pos:insert_pos] = struct.pack("<i", new_block_idx)
+    nf.blocks[0] = bytes(b0)
+    return True
+
+
 def build_gib_ready_body_nif(
     donor_body_nif: str,
     target_bgsm: str,
     out_nif: str,
     snap_to_head_nif: Optional[str] = None,
+    bodytri_path: str = "",
 ) -> dict:
     """
     Create a dismemberment-ready race Body NIF from CBBEBodyReduced.nif or FusionGirlLite.nif,
@@ -271,10 +322,12 @@ def build_gib_ready_body_nif(
                             snapped_verts += 1
                     nf.blocks[i] = rebuild_trishape_block(ts, new_bv.tolist(), update_subindex=False)
 
+    bodytri_wired = inject_bodytri_extradata(nf, bodytri_path) if bodytri_path else False
     write_nif(nf, out_nif)
     rep = audit_nif_gibbing(out_nif, head_nif_path=snap_to_head_nif)
     rep["patched_bgsm"] = patched_bgsm
     rep["snapped_neck_verts"] = snapped_verts
+    rep["bodytri_wired"] = bodytri_wired
     return rep
 
 
@@ -284,6 +337,7 @@ def main():
     ap.add_argument("--head-nif", default="", help="Optional race Head.nif to verify neck-seam alignment")
     ap.add_argument("--build-cbbe-reduced", default="", help="Optional output path to test-build a CBBE Reduced body NIF")
     ap.add_argument("--target-bgsm", default=r"Materials\CustomRace\Body.bgsm")
+    ap.add_argument("--bodytri", default="", help="Optional BODYTRI .tri path for LooksMenu BodyGen morphs (e.g. actors\\character\\characterassets\\FemaleBody.tri)")
     args = ap.parse_args()
 
     cbbe_reduced = os.path.join(
@@ -314,6 +368,7 @@ def main():
             args.target_bgsm,
             args.build_cbbe_reduced,
             snap_to_head_nif=args.head_nif or None,
+            bodytri_path=args.bodytri,
         )
         print("\n=== Test-Built CBBE Reduced Body NIF ===")
         print(json.dumps(out_rep, indent=2))

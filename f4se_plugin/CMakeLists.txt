@@ -81,6 +81,8 @@ add_library(
 	${PROJECT_NAME}
 	SHARED
 	src/PCH.h
+	src/BodyBuildManager.h
+	src/BodyBuildManager.cpp
 	src/NifAnatomy.h
 	src/NifAnatomy.cpp
 	src/RaceRegistry.h

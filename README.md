@@ -9,14 +9,16 @@ Native C++23 / CommonLibF4 F4SE plugin:
 - **Zero-Config Race & NIF Anatomy Discovery** (`RaceRegistry` + `NifAnatomy`) — At `kGameDataReady`, scans `TESDataHandler` for all playable adult custom races on `skeleton.nif`, reads each race's `Head.nif` & `Eyes.nif` via `BSResourceNiBinaryStream` (supports loose files and `.ba2` archives), and extracts eye centers, cranium dome, snout envelope, ear clouds, and auxiliary tail biped slots.
 - **Non-Clobbering Universal `ARMA` Auto-Whitelist** — Appends discovered custom races to `HumanRace`-only `TESObjectARMA` records so modded clothing/armor never turns invisible, while skipping any `ARMO` that already carries a dedicated race-specific refit.
 - **Slot-Agnostic Tail Lifecycle** (`RuntimeController`) — Auto-detects each race's tail biped slot(s) from `SkinNaked`, hides skin tails inside Power Armor (`PowerArmor::ActorInPowerArmor`), hides lingering tails on torso-gibbed/disintegrated actors, and restores cleanly otherwise.
-- **Papyrus Native API (`AnthroCore_Native`)** — Exposes `IsLoaded`, `GetDiscoveredRaceCount`, `GetPatchedArmaCount`, `IsAnthroActor`, `GetSnoutLength`, `GetEyeHeightZ`, `GetPrimaryTailSlot`, and `SetTailHidden`.
-- **Zero-Config Default** — Optional `AnthroCore.ini` (`Data/F4SE/Plugins/AnthroCore/AnthroCore.ini`) is only needed to toggle individual behaviors or exclude specific race EditorIDs.
+- **Papyrus Native API (`AnthroCore_Native`)** — Exposes `IsLoaded`, `GetDiscoveredRaceCount`, `GetPatchedArmaCount`, `IsAnthroActor`, `GetSnoutLength`, `GetEyeHeightZ`, `GetPrimaryTailSlot`, `SetTailHidden`, plus opt-in build queries (`IsRaceBodyOffsetsEnabled`, `GetRaceArchetype`, `GetRaceHeightScale`, `GetRaceMorphNames`, `GetRaceMorphValues`).
+- **Opt-In Per-Race BodySlide Build & Height Offsets** *(disabled by default)* — Enable `EnableRaceHeightScaling = true` and/or `EnableRaceBodyOffsets = true` in `AnthroCore.ini` (or drop any standard BodySlide preset at `Data/F4SE/Plugins/AnthroCore/presets/<RaceEDID>.xml`) to give distinct builds across species (e.g., broader/taller Bears vs. petite Opossums vs. plush Raccoons) across CBBE/Reduced, Fusion Girl Lite, and BodyTalk.
+- **Zero-Config Default** — Optional `AnthroCore.ini` (`Data/F4SE/Plugins/AnthroCore/AnthroCore.ini`) is only needed to toggle individual behaviors, enable opt-in body/height offsets, or exclude specific race EditorIDs.
 
 ### 2. Race-Agnostic Python Toolset (`tools/`)
 Requires Python 3.10+ and `numpy` (`pip install -r requirements.txt`):
 - **`tools/anthro_anatomy.py`** — Zero-config race & landmark extractor for any ESP + loose/BA2 `Head.nif`, `Eyes.nif`, `Mouth.nif`, `Head.tri`, and `SkinNaked`.
 - **`tools/refit_headgear.py`** — Race-agnostic headgear, eyewear, bandana, gas mask, and helmet refitter. Preserves original BGSM/texture paths (zero texture redistribution), skips existing race-specific refits, computes post-refit clearance QA, and emits an ESL-flagged patch ESP (`AnthroCore_HeadgearRefits.esp`).
-- **`tools/prep_dual_body.py`** — Dual-body (`CBBE Body Reduced` + `Fusion Girl Lite`) & gibbing readiness auditor/builder preserving full `7/25` `BSSubIndexTriShape` limb dismemberment partitions and `0.000mm` neck-seam alignment.
+- **`tools/build_body_offsets.py`** — Opt-in LooksMenu (`F4EE/BodyGen`) offset generator producing per-race `templates.ini` + `morphs.ini` (from standard BodySlide `.xml` presets or built-in CBBE/FG/BodyTalk archetypes) so both naked bodies and BodySlide-built outfits reflect each race's build.
+- **`tools/prep_dual_body.py`** — Dual-body (`CBBE Body Reduced` + `Fusion Girl Lite`) & gibbing readiness auditor/builder preserving full `7/25` `BSSubIndexTriShape` limb dismemberment partitions, `0.000mm` neck-seam alignment, and optional `BODYTRI` morph wiring.
 - **`tools/deploy_anthrocore.py`** — Packages the compiled DLL + optional headgear patch for MO2 or ZIP distribution.
 
 ---
@@ -57,10 +59,15 @@ python tools\refit_headgear.py `
   --race-esp "path\to\YourRaceMod.esp" `
   --out-dir "out\headgear_patch"
 
-# Audit & build gib-ready CBBE Body Reduced / auto-detect Fusion Girl Lite
+# Audit & build gib-ready CBBE Body Reduced / auto-detect Fusion Girl Lite (+ optional BODYTRI)
 python tools\prep_dual_body.py `
   --mo2-mods "path\to\MO2\mods" `
   --head-nif "path\to\RaceHead.nif"
+
+# Optional: generate opt-in LooksMenu BodyGen per-race offsets (accepts optional BodySlide XML presets)
+python tools\build_body_offsets.py `
+  --race-esp "path\to\YourRaceMod.esp" `
+  --out-dir "out\optional_body_offsets"
 ```
 
 ## License
