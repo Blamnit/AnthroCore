@@ -13,6 +13,9 @@ namespace AnthroCore
 		bool enableTailSway{ true };
 		bool enableUnrefittedHeadgearLog{ true };
 		bool dumpDiscoveredJson{ true };
+		// MQ101 post-mirror Nate/Nora species picker (shows blocking heads-up at Mirror #1,
+		// then prompts Player + Spouse species after Mirror #1 closes and reopens clean LooksMenu)
+		bool enableMirrorSpeciesPicker{ true };
 		// Strictly OPT-IN per-race body build & height offsets (disabled by default)
 		bool enableRaceHeightScaling{ false };
 		bool enableRaceBodyOffsets{ false };
@@ -64,6 +67,7 @@ namespace AnthroCore
 
 		[[nodiscard]] const CoreConfig& GetConfig() const noexcept { return _config; }
 		[[nodiscard]] const DiscoveredRace* FindRace(const RE::TESRace* a_race) const noexcept;
+		[[nodiscard]] const std::vector<std::unique_ptr<DiscoveredRace>>& GetAllRaces() const noexcept { return _races; }
 		[[nodiscard]] std::size_t GetRaceCount() const noexcept { return _races.size(); }
 		[[nodiscard]] std::uint32_t GetPatchedArmaCount() const noexcept { return _patchedArmaCount; }
 		[[nodiscard]] RE::TESRace* GetHumanRace() const noexcept { return _humanRace; }

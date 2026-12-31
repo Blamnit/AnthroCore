@@ -1,3 +1,4 @@
+#include "AuthorOptOut.h"
 #include "RaceRegistry.h"
 
 namespace AnthroCore
@@ -142,6 +143,7 @@ namespace AnthroCore
 			else if (key == "enabletailsway") _config.enableTailSway = asBool;
 			else if (key == "enableunrefittedheadgearlog") _config.enableUnrefittedHeadgearLog = asBool;
 			else if (key == "dumpdiscoveredjson") _config.dumpDiscoveredJson = asBool;
+			else if (key == "enablemirrorspeciespicker") _config.enableMirrorSpeciesPicker = asBool;
 			else if (key == "enableraceheightscaling") _config.enableRaceHeightScaling = asBool;
 			else if (key == "enableracebodyoffsets") _config.enableRaceBodyOffsets = asBool;
 			else if (key == "bodyoffsetscale") {
@@ -185,7 +187,12 @@ namespace AnthroCore
 
 			const std::string edid = race->formEditorID.c_str() ? race->formEditorID.c_str() : "";
 			const std::string edidL = ToLower(edid);
+			std::string pluginName;
+			if (const auto* file = race->GetFile(0); file && file->filename[0]) {
+				pluginName = file->filename;
+			}
 			if (edidL.find("child") != std::string::npos) continue;
+			if (AuthorOptOut::IsOptedOut(pluginName, edid)) continue;
 			if (_config.excludedRaceEdids.contains(edidL)) continue;
 
 			std::string headM, eyesM, headF, eyesF;
@@ -202,9 +209,7 @@ namespace AnthroCore
 			rec->race = race;
 			rec->formID = race->GetFormID();
 			rec->edid = edid;
-			if (const auto* file = race->GetFile(0); file && file->filename[0]) {
-				rec->pluginName = file->filename;
-			}
+			rec->pluginName = pluginName;
 			rec->headNifFemale = headF;
 			rec->eyesNifFemale = eyesF;
 			rec->headNifMale = headM;

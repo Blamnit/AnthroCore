@@ -9,7 +9,7 @@ Generates native LooksMenu BodyGen INI files:
 Why native LooksMenu BodyGen?
   - Applies additive BodySlide slider offsets per race (`All|Female|<RaceEDID>=...`)
     across BOTH naked bodies (carrying BODYTRI) AND all BodySlide-built outfits!
-  - Works simultaneously across CBBE / CBBE Reduced, Fusion Girl Lite, and BodyTalk
+  - Works simultaneously across CBBE / CBBE Reduced, Fusion Girl Reduced, and BodyTalk
     (f4ee cleanly ignores slider names absent from a given body's .tri).
   - Supports drop-in standard BodySlide XML presets (`presets/<RaceEDID>.xml`) to override
     any race with exact hand-sculpted sliders, while auto-matching unknown races by
@@ -33,7 +33,7 @@ from anthro_anatomy import (  # noqa: E402
     discover_races_in_plugin,
 )
 
-# Multi-body semantic archetypes (CBBE/Reduced + Fusion Girl Lite + BodyTalk sliders)
+# Multi-body semantic archetypes (CBBE/Reduced + Fusion Girl Reduced + BodyTalk sliders)
 # Values are FO4 f4ee floats (1.0 = BodySlide 100%)
 ARCHETYPE_TEMPLATES: Dict[str, Dict[str, List[Tuple[str, float]]]] = {
     "bruin": {
@@ -42,7 +42,7 @@ ARCHETYPE_TEMPLATES: Dict[str, Dict[str, List[Tuple[str, float]]]] = {
             ("BigTorso", 0.35), ("Back", 0.30), ("Arms", 0.35), ("ForearmSize", 0.30),
             ("MuscularArms", 0.45), ("MuscularLegs", 0.40), ("ChubbyWaist", 0.25),
             ("WideWaistLine", 0.35), ("Thighs", 0.30), ("CalfSize", 0.25), ("Hips", 0.25),
-            # Fusion Girl Lite equivalents
+            # Fusion Girl Reduced equivalents
             ("Shoulders", 0.45), ("UpperTorso", 0.35), ("Biceps", 0.35),
             ("Forearms", 0.30), ("TorsoMuscles", 0.40), ("Calves", 0.25),
         ],
@@ -183,7 +183,7 @@ def generate_bodygen_files(
         plugin_dir = os.path.join(out_dir, "F4SE", "Plugins", "F4EE", "BodyGen", plugin_name)
         templates_lines: List[str] = [
             f"# AnthroCore Opt-In BodyGen Templates for {plugin_name}",
-            f"# scale={scale:.2f}, variance=+-{variance:.2f} (CBBE/Reduced + Fusion Girl Lite + BodyTalk)",
+            f"# scale={scale:.2f}, variance=+-{variance:.2f} (CBBE/Reduced + Fusion Girl Reduced + BodyTalk)",
         ]
         morphs_lines: List[str] = [
             f"# AnthroCore Opt-In BodyGen Race Assignments for {plugin_name}",

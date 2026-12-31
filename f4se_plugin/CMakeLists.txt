@@ -81,10 +81,13 @@ add_library(
 	${PROJECT_NAME}
 	SHARED
 	src/PCH.h
+	src/AuthorOptOut.h
 	src/BodyBuildManager.h
 	src/BodyBuildManager.cpp
 	src/NifAnatomy.h
 	src/NifAnatomy.cpp
+	src/RacePicker.h
+	src/RacePicker.cpp
 	src/RaceRegistry.h
 	src/RaceRegistry.cpp
 	src/RuntimeController.h

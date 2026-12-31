@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-AnthroCore — Dual-Body (CBBE Body Reduced + Fusion Girl Lite) & Gibbing Prep Module.
+AnthroCore — Dual-Body (CBBE Body Reduced + Fusion Girl Reduced) & Gibbing Prep Module.
 
 Standalone dual-body builder that can be plugged into any custom Fallout 4 race build pipeline.
 
 What this tool does deterministically:
-  1. Audits any donor body NIF (CBBE Full, CBBE Body Reduced, Fusion Girl Lite, BodyTalk) for:
+  1. Audits any donor body NIF (CBBE Full, CBBE Body Reduced, Fusion Girl Reduced, BodyTalk) for:
        - True 7-segment / 25-subsegment BSSubIndexTriShape limb dismemberment support
        - Exact poly/vert count against Fallout 4's dismemberment cap
        - Exact 3D neck-collar seam alignment (in mm) against any anthro Head.nif
   2. Builds dismemberment-ready Body NIFs for a race:
        - CBBE Body Reduced: zero ZeX dependency, 100% CBBE UV compatibility (existing DDS reuse!),
          full 7/25 limb dismemberment partitions, patched BGSM material strings.
-       - Fusion Girl Lite (ZeX): auto-detects FG Lite NIFs once installed in MO2, verifies 7/25
+       - Fusion Girl Reduced (ZeX): auto-detects FG Lite NIFs once installed in MO2, verifies 7/25
          dismemberment segments, snaps the open neck boundary ring to 0.000mm against the race's
          Head.nif collar seam (so FG Lite + ZeX users have zero neck gap!), and outputs a clean
          drop-in FOMOD-ready body module sharing the exact same ESP!
@@ -151,7 +151,7 @@ def audit_nif_gibbing(nif_path: str, head_nif_path: Optional[str] = None) -> dic
 
 
 def discover_fusion_girl_lite(mo2_root: str = MO2_MODS_ROOT) -> Optional[dict]:
-    """Auto-detect Fusion Girl / Fusion Girl Lite installation in MO2 when present."""
+    """Auto-detect Fusion Girl / Fusion Girl Reduced installation in MO2 when present."""
     if not os.path.isdir(mo2_root):
         return None
     for name in sorted(os.listdir(mo2_root)):
@@ -160,7 +160,7 @@ def discover_fusion_girl_lite(mo2_root: str = MO2_MODS_ROOT) -> Optional[dict]:
             continue
         mod_dir = os.path.join(mo2_root, name)
         candidates = [
-            os.path.join(mod_dir, "Tools", "BodySlide", "ShapeData", "Fusion Girl", "FusionGirlLite.nif"),
+            os.path.join(mod_dir, "Tools", "BodySlide", "ShapeData", "Fusion Girl", "FusionGirlReduced.nif"),
             os.path.join(mod_dir, "Tools", "BodySlide", "ShapeData", "FusionGirl", "FusionGirlReduced.nif"),
             os.path.join(mod_dir, "meshes", "actors", "character", "characterassets", "FemaleBody.nif"),
         ]
@@ -260,7 +260,7 @@ def build_gib_ready_body_nif(
     bodytri_path: str = "",
 ) -> dict:
     """
-    Create a dismemberment-ready race Body NIF from CBBEBodyReduced.nif or FusionGirlLite.nif,
+    Create a dismemberment-ready race Body NIF from CBBEBodyReduced.nif or FusionGirlReduced.nif,
     repointing its BGSM cleanly and optionally snapping the neck ring to 0.000mm against Head.nif.
     Preserves the full 7/25 BSSubIndexTriShape dismemberment partition table untouched!
     """
@@ -332,7 +332,7 @@ def build_gib_ready_body_nif(
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Audit & prepare CBBE Body Reduced + Fusion Girl Lite gib-ready bodies")
+    ap = argparse.ArgumentParser(description="Audit & prepare CBBE Body Reduced + Fusion Girl Reduced gib-ready bodies")
     ap.add_argument("--mo2-mods", default=MO2_MODS_ROOT, help="MO2 mods root folder (or set MO2_MODS_DIR)")
     ap.add_argument("--head-nif", default="", help="Optional race Head.nif to verify neck-seam alignment")
     ap.add_argument("--build-cbbe-reduced", default="", help="Optional output path to test-build a CBBE Reduced body NIF")
@@ -357,10 +357,10 @@ def main():
     fg = discover_fusion_girl_lite(args.mo2_mods)
     if fg:
         rep_fg = audit_nif_gibbing(fg["body_nif"], head_nif_path=args.head_nif or None)
-        print(f"2. Fusion Girl Lite: FOUND ({fg['mod_name']})")
+        print(f"2. Fusion Girl Reduced: FOUND ({fg['mod_name']})")
         print(json.dumps(rep_fg, indent=2))
     else:
-        print("2. Fusion Girl Lite: NOT INSTALLED YET in MO2 (drop Fusion Girl Lite into MO2 and re-run to auto-wire!)")
+        print("2. Fusion Girl Reduced: NOT INSTALLED YET in MO2 (drop Fusion Girl Reduced into MO2 and re-run to auto-wire!)")
 
     if args.build_cbbe_reduced and os.path.isfile(cbbe_reduced):
         out_rep = build_gib_ready_body_nif(

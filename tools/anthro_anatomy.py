@@ -78,6 +78,23 @@ EAR_TUCK_TOKENS = ("eartuck", "ear_tuck", "earfold", "ear_fold", "earflat", "hat
 EAR_PIN_TOKENS = ("earpin", "ear_pin", "earback", "ear_back", "earangry", "ear_down")
 EAR_PERK_TOKENS = ("earperk", "ear_perk", "earalert", "ear_up", "earswivel", "ear_twitch")
 
+# Compiled-in author opt-out mirror (kept in sync with f4se_plugin/src/AuthorOptOut.h)
+AUTHOR_OPTOUT_PLUGINS: Tuple[str, ...] = ()
+AUTHOR_OPTOUT_RACES: Tuple[str, ...] = ()
+AUTHOR_OPTOUT_PREFIXES: Tuple[str, ...] = ()
+
+
+def is_author_opted_out(plugin_name: str, race_edid: str) -> bool:
+    pl = plugin_name.lower()
+    rl = race_edid.lower()
+    if any(pl == p.lower() for p in AUTHOR_OPTOUT_PLUGINS):
+        return True
+    if any(rl == r.lower() for r in AUTHOR_OPTOUT_RACES):
+        return True
+    if any(rl.startswith(pfx.lower()) for pfx in AUTHOR_OPTOUT_PREFIXES):
+        return True
+    return False
+
 
 class VirtualAssetResolver:
     """Resolves Fallout 4 virtual Data-relative paths across loose mod folders and BA2 archives."""
@@ -602,8 +619,10 @@ def discover_races_in_plugin(
             elif k == b"HEAD" and len(v) == 4:
                 g_heads[cur_gender].append(struct.unpack("<I", v)[0])
 
-        # Skip child races & non-human-skeleton races
+        # Skip child races, author-opted-out races, & non-human-skeleton races
         if (rflags & RACE_FLAG_CHILD) or "child" in edid.lower():
+            continue
+        if is_author_opted_out(plugin_name, edid):
             continue
         if not include_non_playable and not (rflags & RACE_FLAG_PLAYABLE):
             continue

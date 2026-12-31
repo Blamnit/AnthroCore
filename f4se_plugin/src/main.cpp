@@ -1,3 +1,4 @@
+#include "RacePicker.h"
 #include "RaceRegistry.h"
 #include "RuntimeController.h"
 
@@ -8,6 +9,7 @@ namespace
 		static void Thunk(RE::PlayerCharacter* a_this, float a_delta)
 		{
 			_original(a_this, a_delta);
+			AnthroCore::RacePicker::GetSingleton().UpdateOnMainThread(a_delta);
 			AnthroCore::RuntimeController::GetSingleton().UpdateOnMainThread(a_delta);
 		}
 
@@ -126,6 +128,11 @@ namespace
 		return out;
 	}
 
+	void Papyrus_OpenSpeciesPicker(std::monostate)
+	{
+		AnthroCore::RacePicker::GetSingleton().OpenStandalonePlayerPicker();
+	}
+
 	bool F4SEAPI RegisterPapyrusFunctions(RE::BSScript::IVirtualMachine* a_vm)
 	{
 		if (!a_vm) return false;
@@ -143,6 +150,7 @@ namespace
 		a_vm->BindNativeMethod(kScript, "GetRaceHeightScale", Papyrus_GetRaceHeightScale, true);
 		a_vm->BindNativeMethod(kScript, "GetRaceMorphNames", Papyrus_GetRaceMorphNames, true);
 		a_vm->BindNativeMethod(kScript, "GetRaceMorphValues", Papyrus_GetRaceMorphValues, true);
+		a_vm->BindNativeMethod(kScript, "OpenSpeciesPicker", Papyrus_OpenSpeciesPicker, true);
 		F4SE::log::info("Registered AnthroCore_Native Papyrus bindings");
 		return true;
 	}
@@ -153,11 +161,13 @@ namespace
 		switch (a_msg->type) {
 		case F4SE::MessagingInterface::kPreLoadGame:
 		case F4SE::MessagingInterface::kNewGame:
+			AnthroCore::RacePicker::GetSingleton().ResetSessionState();
 			AnthroCore::RuntimeController::GetSingleton().ClearRuntimeState();
 			break;
 		case F4SE::MessagingInterface::kGameDataReady:
 			AnthroCore::RaceRegistry::GetSingleton().LoadOptionalConfig();
 			AnthroCore::RaceRegistry::GetSingleton().DiscoverAndPatchAll();
+			AnthroCore::RacePicker::GetSingleton().InstallSink();
 			AnthroCore::RuntimeController::GetSingleton().InstallSinks();
 			PlayerUpdateHook::Install();
 			break;

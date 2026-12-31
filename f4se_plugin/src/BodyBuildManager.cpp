@@ -171,7 +171,7 @@ namespace AnthroCore
 				{ "BigTorso", 0.35f }, { "Back", 0.30f }, { "Arms", 0.35f }, { "ForearmSize", 0.30f },
 				{ "MuscularArms", 0.45f }, { "MuscularLegs", 0.40f }, { "ChubbyWaist", 0.25f },
 				{ "WideWaistLine", 0.35f }, { "Thighs", 0.30f }, { "CalfSize", 0.25f }, { "Hips", 0.25f },
-				// Fusion Girl Lite equivalents (ignored cleanly if absent from .tri)
+				// Fusion Girl Reduced equivalents (ignored cleanly if absent from .tri)
 				{ "Shoulders", 0.45f }, { "UpperTorso", 0.35f }, { "Biceps", 0.35f },
 				{ "Forearms", 0.30f }, { "TorsoMuscles", 0.40f }, { "Calves", 0.25f },
 			}, a_globalScale);
@@ -185,7 +185,7 @@ namespace AnthroCore
 				// CBBE / CBBE Reduced
 				{ "ShoulderWidth", -0.35f }, { "ChestWidth", -0.25f }, { "Arms", -0.25f },
 				{ "LegsThin", 0.35f }, { "SlimThighs", 0.35f }, { "Waist", 0.20f }, { "BreastsSmall", 0.20f },
-				// Fusion Girl Lite equivalents
+				// Fusion Girl Reduced equivalents
 				{ "Shoulders", -0.35f }, { "UpperTorso", -0.25f }, { "Thighs", -0.25f },
 			}, a_globalScale);
 			AppendScaled(prof.maleMorphs, {
@@ -197,7 +197,7 @@ namespace AnthroCore
 				// CBBE / CBBE Reduced
 				{ "ChubbyWaist", 0.30f }, { "ChubbyArms", 0.20f }, { "ChubbyLegs", 0.25f },
 				{ "Belly", 0.18f }, { "Hips", 0.25f }, { "RoundAss", 0.25f }, { "ForearmSize", 0.15f },
-				// Fusion Girl Lite equivalents
+				// Fusion Girl Reduced equivalents
 				{ "Waist", -0.20f }, { "Thighs", 0.20f }, { "Butt", 0.25f },
 			}, a_globalScale);
 			AppendScaled(prof.maleMorphs, {
@@ -209,7 +209,7 @@ namespace AnthroCore
 				// CBBE / CBBE Reduced
 				{ "ShoulderWidth", -0.20f }, { "Waist", 0.20f }, { "Hips", 0.40f },
 				{ "HipUpperWidth", 0.30f }, { "BigButt", 0.35f }, { "ChubbyButt", 0.25f }, { "Thighs", 0.30f },
-				// Fusion Girl Lite equivalents
+				// Fusion Girl Reduced equivalents
 				{ "Shoulders", -0.20f }, { "Butt", 0.35f },
 			}, a_globalScale);
 			AppendScaled(prof.maleMorphs, {
