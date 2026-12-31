@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""
+Deploy AnthroCore (F4SE DLL + optional headgear patch) cleanly into MO2 and/or a distributable ZIP.
+Non-destructive: stages cleanly without modifying existing race mods.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DLL_SRC = os.path.join(ROOT, "f4se_plugin", "build", "AnthroCore.dll")
+INI_SRC = os.path.join(ROOT, "f4se_plugin", "AnthroCore.ini")
+README_SRC = os.path.join(ROOT, "README.md")
+MO2_DST_DEFAULT = os.path.join(os.environ.get("MO2_MODS_DIR", r"C:\Modding\MO2\mods"), "AnthroCore")
+
+
+def deploy(include_ini: bool, headgear_dir: str, mo2_dst: str, zip_path: str):
+    assert os.path.isfile(DLL_SRC), f"Missing compiled DLL: {DLL_SRC}"
+    stage = os.path.join(ROOT, "work", "_stage_deploy")
+    if os.path.exists(stage):
+        shutil.rmtree(stage)
+
+    f4se_dir = os.path.join(stage, "F4SE", "Plugins")
+    os.makedirs(f4se_dir, exist_ok=True)
+    shutil.copy2(DLL_SRC, os.path.join(f4se_dir, "AnthroCore.dll"))
+    if include_ini and os.path.isfile(INI_SRC):
+        cfg_dir = os.path.join(f4se_dir, "AnthroCore")
+        os.makedirs(cfg_dir, exist_ok=True)
+        shutil.copy2(INI_SRC, os.path.join(cfg_dir, "AnthroCore.ini"))
+    if os.path.isfile(README_SRC):
+        shutil.copy2(README_SRC, os.path.join(stage, "README.md"))
+
+    if headgear_dir and os.path.isdir(headgear_dir):
+        for root_d, _, files in os.walk(headgear_dir):
+            for fn in files:
+                src = os.path.join(root_d, fn)
+                rel = os.path.relpath(src, headgear_dir)
+                dst = os.path.join(stage, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
+
+    if mo2_dst:
+        if os.path.exists(mo2_dst):
+            shutil.rmtree(mo2_dst)
+        shutil.copytree(stage, mo2_dst)
+        with open(os.path.join(mo2_dst, "meta.ini"), "w", encoding="utf-8") as f:
+            f.write(
+                "[General]\nmodid=0\nversion=0.1.0\ncategory=\"-1,\"\n"
+                "comments=AnthroCore — Race-Agnostic Fallout 4 Anthro Runtime & Headgear Framework\n"
+            )
+        print(f"Deployed MO2 mod -> {mo2_dst}")
+
+    if zip_path:
+        os.makedirs(os.path.dirname(os.path.abspath(zip_path)), exist_ok=True)
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for r, _, fs in os.walk(stage):
+                for fn in sorted(fs):
+                    full = os.path.join(r, fn)
+                    zf.write(full, os.path.relpath(full, stage).replace("\\", "/"))
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            assert zf.testzip() is None
+        print(f"Packaged ZIP -> {zip_path} ({os.path.getsize(zip_path)/1024:.1f} KB)")
+
+    shutil.rmtree(stage)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Deploy AnthroCore to MO2 / ZIP")
+    ap.add_argument("--include-ini", action="store_true", help="Include sample AnthroCore.ini")
+    ap.add_argument("--headgear-dir", default="", help="Optional refit_headgear.py output folder to bundle")
+    ap.add_argument("--mo2", action="store_true", help="Deploy to MO2 mods/AnthroCore")
+    ap.add_argument("--mo2-dst", default=MO2_DST_DEFAULT, help="Override MO2 destination directory")
+    ap.add_argument("--zip", dest="zip_path", default="", help="Optional ZIP output path")
+    args = ap.parse_args()
+    deploy(args.include_ini, args.headgear_dir, args.mo2_dst if args.mo2 else "", args.zip_path)
+
+
+if __name__ == "__main__":
+    main()

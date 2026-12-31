@@ -1,0 +1,23 @@
+# Build artifacts & CMake outputs
+f4se_plugin/build/
+build/
+out/
+dist/
+*.dll
+*.pdb
+*.lib
+*.exp
+*.obj
+
+# Python caches & temporary working outputs
+__pycache__/
+*.py[cod]
+work/
+.venv/
+venv/
+
+# IDE / OS metadata
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,60 @@
+name: Build AnthroCore
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  release:
+    types: [ published ]
+  workflow_dispatch:
+
+jobs:
+  build-dll:
+    name: Build AnthroCore.dll (MSVC x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure CMake (Ninja Release)
+        run: |
+          cmake -S f4se_plugin -B f4se_plugin/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compile AnthroCore.dll
+        run: |
+          cmake --build f4se_plugin/build --parallel
+
+      - name: Verify F4SE exports and SHA-256
+        shell: pwsh
+        run: |
+          $dll = "f4se_plugin/build/AnthroCore.dll"
+          if (-not (Test-Path $dll)) { throw "AnthroCore.dll was not produced!" }
+          dumpbin /EXPORTS $dll
+          $hash = (Get-FileHash $dll -Algorithm SHA256).Hash
+          Write-Host "SHA256: $hash"
+          "$hash  AnthroCore.dll" | Out-File -Encoding ascii f4se_plugin/build/AnthroCore.dll.sha256
+
+      - name: Stage release package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/F4SE/Plugins/AnthroCore | Out-Null
+          Copy-Item f4se_plugin/build/AnthroCore.dll dist/F4SE/Plugins/AnthroCore.dll
+          Copy-Item f4se_plugin/AnthroCore.ini dist/F4SE/Plugins/AnthroCore/AnthroCore.ini
+          Copy-Item README.md dist/README.md
+          Copy-Item LICENSE dist/LICENSE
+          Compress-Archive -Path dist/* -DestinationPath AnthroCore-F4SE-Windows-x64.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnthroCore-F4SE-Windows-x64
+          path: |
+            AnthroCore-F4SE-Windows-x64.zip
+            f4se_plugin/build/AnthroCore.dll.sha256
