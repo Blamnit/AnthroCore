@@ -34,11 +34,6 @@ namespace
 		return static_cast<std::int32_t>(AnthroCore::RaceRegistry::GetSingleton().GetRaceCount());
 	}
 
-	std::int32_t Papyrus_GetPatchedArmaCount(std::monostate)
-	{
-		return static_cast<std::int32_t>(AnthroCore::RaceRegistry::GetSingleton().GetPatchedArmaCount());
-	}
-
 	bool Papyrus_IsAnthroActor(std::monostate, RE::Actor* a_actor)
 	{
 		if (!a_actor) return false;
@@ -139,7 +134,6 @@ namespace
 		constexpr auto kScript = "AnthroCore_Native";
 		a_vm->BindNativeMethod(kScript, "IsLoaded", Papyrus_IsLoaded, true);
 		a_vm->BindNativeMethod(kScript, "GetDiscoveredRaceCount", Papyrus_GetDiscoveredRaceCount, true);
-		a_vm->BindNativeMethod(kScript, "GetPatchedArmaCount", Papyrus_GetPatchedArmaCount, true);
 		a_vm->BindNativeMethod(kScript, "IsAnthroActor", Papyrus_IsAnthroActor, true);
 		a_vm->BindNativeMethod(kScript, "GetSnoutLength", Papyrus_GetSnoutLength, true);
 		a_vm->BindNativeMethod(kScript, "GetEyeHeightZ", Papyrus_GetEyeHeightZ, true);

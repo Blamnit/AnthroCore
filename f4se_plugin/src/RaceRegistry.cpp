@@ -104,16 +104,6 @@ namespace AnthroCore
 			}
 			return slots;
 		}
-
-		bool ArmaContainsRace(const RE::TESObjectARMA* a_arma, const RE::TESRace* a_race)
-		{
-			if (!a_arma || !a_race) return false;
-			if (a_arma->formRace == a_race) return true;
-			for (const auto* r : a_arma->additionalRaces) {
-				if (r == a_race) return true;
-			}
-			return false;
-		}
 	}
 
 	void RaceRegistry::LoadOptionalConfig()
@@ -137,8 +127,7 @@ namespace AnthroCore
 			const std::string valL = ToLower(val);
 			const bool asBool = (valL == "1" || valL == "true" || valL == "yes");
 
-			if (key == "enablearmawhitelist") _config.enableArmaWhitelist = asBool;
-			else if (key == "enabletailpowerarmorhide") _config.enableTailPowerArmorHide = asBool;
+			if (key == "enabletailpowerarmorhide") _config.enableTailPowerArmorHide = asBool;
 			else if (key == "enabletailgibhide") _config.enableTailGibHide = asBool;
 			else if (key == "enabletailsway") _config.enableTailSway = asBool;
 			else if (key == "enableunrefittedheadgearlog") _config.enableUnrefittedHeadgearLog = asBool;
@@ -159,8 +148,8 @@ namespace AnthroCore
 			}
 		}
 		F4SE::log::info(
-			"Loaded optional AnthroCore.ini (whitelist={}, tailPA={}, tailGib={}, heightScale={}, bodyOffsets={}, scale={:.2f})",
-			_config.enableArmaWhitelist, _config.enableTailPowerArmorHide, _config.enableTailGibHide,
+			"Loaded optional AnthroCore.ini (tailPA={}, tailGib={}, mirrorPicker={}, heightScale={}, bodyOffsets={}, scale={:.2f})",
+			_config.enableTailPowerArmorHide, _config.enableTailGibHide, _config.enableMirrorSpeciesPicker,
 			_config.enableRaceHeightScaling, _config.enableRaceBodyOffsets, _config.bodyOffsetScale);
 	}
 
@@ -168,7 +157,6 @@ namespace AnthroCore
 	{
 		_races.clear();
 		_byFormID.clear();
-		_patchedArmaCount = 0;
 
 		auto* dh = RE::TESDataHandler::GetSingleton();
 		if (!dh) {
@@ -261,102 +249,9 @@ namespace AnthroCore
 
 		F4SE::log::info("Zero-config discovery complete: {} custom playable anthro race(s)", _races.size());
 
-		if (_config.enableArmaWhitelist && !_races.empty() && _humanRace) {
-			RunNonClobberingArmaWhitelist();
-		}
 		if (_config.dumpDiscoveredJson && !_races.empty()) {
 			DumpDiscoveredJson();
 		}
-	}
-
-	void RaceRegistry::RunNonClobberingArmaWhitelist()
-	{
-		auto* dh = RE::TESDataHandler::GetSingleton();
-		if (!dh || !_humanRace) return;
-
-		// Step 1: Record which (ARMO, Race) pairs ALREADY have a dedicated non-human ARMA refit
-		// so we never clobber existing custom headgear/body patches (Blazze69, AnthroCore_Refitter, etc.)
-		std::unordered_set<std::uint64_t> dedicatedArmaPairs;
-		const auto& armoArray = dh->GetFormArray<RE::TESObjectARMO>();
-		for (auto* armo : armoArray) {
-			if (!armo) continue;
-			for (const auto& aa : armo->modelArray) {
-				const auto* arma = aa.armorAddon;
-				if (!arma) continue;
-				if (ArmaContainsRace(arma, _humanRace)) continue;  // generic human addon
-				for (const auto& dr : _races) {
-					if (ArmaContainsRace(arma, dr->race)) {
-						const std::uint64_t key = (static_cast<std::uint64_t>(armo->GetFormID()) << 32) | dr->formID;
-						dedicatedArmaPairs.insert(key);
-					}
-				}
-			}
-		}
-
-		// Step 2: Map each ARMA to all parent ARMOs that reference it
-		std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> armaToArmos;
-		for (auto* armo : armoArray) {
-			if (!armo) continue;
-			for (const auto& aa : armo->modelArray) {
-				if (aa.armorAddon) {
-					armaToArmos[aa.armorAddon->GetFormID()].push_back(armo->GetFormID());
-				}
-			}
-		}
-
-		// Step 3: For every HumanRace-allowing ARMA, append each discovered custom race
-		// UNLESS any owning ARMO already provides a dedicated custom ARMA for that race.
-		const auto& armaArray = dh->GetFormArray<RE::TESObjectARMA>();
-		std::uint32_t patchedArmas = 0;
-		std::uint32_t totalLinksAdded = 0;
-
-		for (auto* arma : armaArray) {
-			if (!arma || !ArmaContainsRace(arma, _humanRace)) continue;
-
-			// Skip skin-only naked addons that belong to HumanRace's SkinNaked
-			if (_humanRace->formSkin) {
-				bool isHumanNaked = false;
-				for (const auto& aa : _humanRace->formSkin->modelArray) {
-					if (aa.armorAddon == arma) {
-						isHumanNaked = true;
-						break;
-					}
-				}
-				if (isHumanNaked) continue;
-			}
-
-			const auto ownersIt = armaToArmos.find(arma->GetFormID());
-			bool modified = false;
-			for (const auto& dr : _races) {
-				if (ArmaContainsRace(arma, dr->race)) continue;
-
-				bool hasDedicatedRefit = false;
-				if (ownersIt != armaToArmos.end()) {
-					for (std::uint32_t armoId : ownersIt->second) {
-						const std::uint64_t key = (static_cast<std::uint64_t>(armoId) << 32) | dr->formID;
-						if (dedicatedArmaPairs.contains(key)) {
-							hasDedicatedRefit = true;
-							break;
-						}
-					}
-				}
-				if (hasDedicatedRefit) continue;
-
-				arma->additionalRaces.push_back(dr->race);
-				modified = true;
-				++totalLinksAdded;
-			}
-			if (modified) {
-				++patchedArmas;
-			}
-		}
-
-		_patchedArmaCount = patchedArmas;
-		F4SE::log::info(
-			"Non-clobbering ARMA whitelist complete: patched {} HumanRace ARMAs (+{} links), respected {} dedicated refit pairs",
-			patchedArmas,
-			totalLinksAdded,
-			dedicatedArmaPairs.size());
 	}
 
 	void RaceRegistry::DumpDiscoveredJson() const
