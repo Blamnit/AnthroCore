@@ -128,6 +128,26 @@ namespace
 		AnthroCore::RacePicker::GetSingleton().OpenStandalonePlayerPicker();
 	}
 
+	void Papyrus_ClearSavedSpecies(std::monostate)
+	{
+		AnthroCore::RacePicker::GetSingleton().ClearPersistedSpecies();
+	}
+
+	void F4SEAPI OnCosaveSave(const F4SE::SerializationInterface* a_intfc)
+	{
+		AnthroCore::RacePicker::GetSingleton().OnCosaveSave(a_intfc);
+	}
+
+	void F4SEAPI OnCosaveLoad(const F4SE::SerializationInterface* a_intfc)
+	{
+		AnthroCore::RacePicker::GetSingleton().OnCosaveLoad(a_intfc);
+	}
+
+	void F4SEAPI OnCosaveRevert(const F4SE::SerializationInterface* a_intfc)
+	{
+		AnthroCore::RacePicker::GetSingleton().OnCosaveRevert(a_intfc);
+	}
+
 	bool F4SEAPI RegisterPapyrusFunctions(RE::BSScript::IVirtualMachine* a_vm)
 	{
 		if (!a_vm) return false;
@@ -145,6 +165,7 @@ namespace
 		a_vm->BindNativeMethod(kScript, "GetRaceMorphNames", Papyrus_GetRaceMorphNames, true);
 		a_vm->BindNativeMethod(kScript, "GetRaceMorphValues", Papyrus_GetRaceMorphValues, true);
 		a_vm->BindNativeMethod(kScript, "OpenSpeciesPicker", Papyrus_OpenSpeciesPicker, true);
+		a_vm->BindNativeMethod(kScript, "ClearSavedSpecies", Papyrus_ClearSavedSpecies, true);
 		F4SE::log::info("Registered AnthroCore_Native Papyrus bindings");
 		return true;
 	}
@@ -228,6 +249,16 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadIn
 	} else {
 		F4SE::log::critical("Failed to acquire F4SE PapyrusInterface");
 		return false;
+	}
+
+	if (const auto* ser = F4SE::GetSerializationInterface()) {
+		ser->SetUniqueID('ANTH');
+		ser->SetSaveCallback(OnCosaveSave);
+		ser->SetLoadCallback(OnCosaveLoad);
+		ser->SetRevertCallback(OnCosaveRevert);
+		F4SE::log::info("Registered F4SE cosave serialization callbacks ('ANTH')");
+	} else {
+		F4SE::log::warn("F4SE SerializationInterface unavailable; cosave species guard disabled");
 	}
 
 	F4SE::log::info("AnthroCore F4SE plugin loaded successfully");

@@ -136,6 +136,17 @@ namespace AnthroCore
 		}
 		const auto& reg = RaceRegistry::GetSingleton();
 		const auto* dr = reg.FindRace(a_actor->race);
+		if (!dr && a_actor->GetNPC()) {
+			// Inside Power Armor, actor->race and npc->formRace become PowerArmorRace (0x0001D31E),
+			// while the actor's true species is preserved in npc->originalRace (and pc->charGenRace).
+			dr = reg.FindRace(a_actor->GetNPC()->originalRace);
+			if (!dr) {
+				dr = reg.FindRace(a_actor->GetNPC()->formRace);
+			}
+		}
+		if (!dr && a_actor == RE::PlayerCharacter::GetSingleton()) {
+			dr = reg.FindRace(RE::PlayerCharacter::GetSingleton()->charGenRace);
+		}
 		if (!dr || dr->tailSlotIndices.empty()) {
 			return;
 		}
