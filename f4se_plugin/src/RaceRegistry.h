@@ -50,22 +50,29 @@ namespace AnthroCore
 		}
 
 		void LoadOptionalConfig();
+		bool SaveConfig() const;
 		void DiscoverAndPatchAll();
 
 		[[nodiscard]] const CoreConfig& GetConfig() const noexcept { return _config; }
+		[[nodiscard]] CoreConfig& GetMutableConfig() noexcept { return _config; }
 		[[nodiscard]] const DiscoveredRace* FindRace(const RE::TESRace* a_race) const noexcept;
 		[[nodiscard]] const std::vector<std::unique_ptr<DiscoveredRace>>& GetAllRaces() const noexcept { return _races; }
 		[[nodiscard]] std::size_t GetRaceCount() const noexcept { return _races.size(); }
+		[[nodiscard]] std::size_t GetLinkedHeadgearArmaCount() const noexcept { return _linkedHeadgearArmas; }
+		[[nodiscard]] std::size_t GetLinkedHeadgearArmoCount() const noexcept { return _linkedHeadgearArmos; }
 		[[nodiscard]] RE::TESRace* GetHumanRace() const noexcept { return _humanRace; }
 
 	private:
 		RaceRegistry() = default;
 
 		void DumpDiscoveredJson() const;
+		void LinkRefittedHeadgearManifests();
 
 		CoreConfig _config;
 		RE::TESRace* _humanRace{ nullptr };
 		std::vector<std::unique_ptr<DiscoveredRace>> _races;
 		std::unordered_map<std::uint32_t, const DiscoveredRace*> _byFormID;
+		std::size_t _linkedHeadgearArmas{ 0 };
+		std::size_t _linkedHeadgearArmos{ 0 };
 	};
 }

@@ -84,6 +84,8 @@ add_library(
 	src/AuthorOptOut.h
 	src/BodyBuildManager.h
 	src/BodyBuildManager.cpp
+	src/MenuFrameworkUI.h
+	src/MenuFrameworkUI.cpp
 	src/RacePicker.h
 	src/RacePicker.cpp
 	src/RaceRegistry.h

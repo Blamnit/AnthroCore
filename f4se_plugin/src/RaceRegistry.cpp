@@ -170,6 +170,35 @@ namespace AnthroCore
 			_config.enableRaceHeightScaling, _config.overrideBakedRaceHeights, _config.enableRaceBodyOffsets, _config.bodyOffsetScale);
 	}
 
+	bool RaceRegistry::SaveConfig() const
+	{
+		std::error_code ec;
+		const std::filesystem::path dir = "Data/F4SE/Plugins/AnthroCore";
+		std::filesystem::create_directories(dir, ec);
+		std::ofstream out(dir / "AnthroCore.ini", std::ios::trunc);
+		if (!out) {
+			F4SE::log::error("Failed to write Data/F4SE/Plugins/AnthroCore/AnthroCore.ini");
+			return false;
+		}
+		auto b = [](bool v) { return v ? "true" : "false"; };
+		out << "# AnthroCore.ini (saved via AnthroCore in-game menu)\n\n";
+		out << "EnableTailPowerArmorHide = " << b(_config.enableTailPowerArmorHide) << "\n";
+		out << "EnableTailGibHide = " << b(_config.enableTailGibHide) << "\n";
+		out << "EnableUnrefittedHeadgearLog = " << b(_config.enableUnrefittedHeadgearLog) << "\n";
+		out << "DumpDiscoveredJson = " << b(_config.dumpDiscoveredJson) << "\n";
+		out << "EnableMirrorSpeciesPicker = " << b(_config.enableMirrorSpeciesPicker) << "\n\n";
+		out << "# Parked / Opt-in BodySlide & Height settings\n";
+		out << "EnableRaceHeightScaling = " << b(_config.enableRaceHeightScaling) << "\n";
+		out << "OverrideBakedRaceHeights = " << b(_config.overrideBakedRaceHeights) << "\n";
+		out << "EnableRaceBodyOffsets = " << b(_config.enableRaceBodyOffsets) << "\n";
+		out << "BodyOffsetScale = " << fmt::format("{:.2f}", _config.bodyOffsetScale) << "\n";
+		for (const auto& edid : _config.excludedRaceEdids) {
+			out << "ExcludeRace = " << edid << "\n";
+		}
+		F4SE::log::info("Saved AnthroCore settings to Data/F4SE/Plugins/AnthroCore/AnthroCore.ini");
+		return true;
+	}
+
 	void RaceRegistry::DiscoverAndPatchAll()
 	{
 		_races.clear();
@@ -267,11 +296,21 @@ namespace AnthroCore
 			_races.push_back(std::move(rec));
 		}
 
-		// Sort alphabetically by display name so the Race Picker is clean and predictable
+		// Sort alphabetically by display name (tie-breaking by plugin then EditorID) so the Race Picker is clean and predictable
 		std::sort(_races.begin(), _races.end(), [](const auto& a, const auto& b) {
 			const char* na = (a->race && a->race->GetFullName() && a->race->GetFullName()[0]) ? a->race->GetFullName() : a->edid.c_str();
 			const char* nb = (b->race && b->race->GetFullName() && b->race->GetFullName()[0]) ? b->race->GetFullName() : b->edid.c_str();
-			return ToLower(na) < ToLower(nb);
+			const std::string la = ToLower(na);
+			const std::string lb = ToLower(nb);
+			if (la != lb) {
+				return la < lb;
+			}
+			const std::string pa = ToLower(a->pluginName);
+			const std::string pb = ToLower(b->pluginName);
+			if (pa != pb) {
+				return pa < pb;
+			}
+			return ToLower(a->edid) < ToLower(b->edid);
 		});
 
 		F4SE::log::info("Zero-config discovery complete: {} custom playable anthro race(s)", _races.size());
@@ -279,6 +318,177 @@ namespace AnthroCore
 		if (_config.dumpDiscoveredJson && !_races.empty()) {
 			DumpDiscoveredJson();
 		}
+
+		LinkRefittedHeadgearManifests();
+	}
+
+	void RaceRegistry::LinkRefittedHeadgearManifests()
+	{
+		_linkedHeadgearArmas = 0;
+		_linkedHeadgearArmos = 0;
+		namespace fs = std::filesystem;
+		const fs::path dir = "Data/F4SE/Plugins/AnthroCore/headgear";
+		std::error_code ec;
+		if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) {
+			return;
+		}
+
+		auto* dh = RE::TESDataHandler::GetSingleton();
+		if (!dh) {
+			return;
+		}
+
+		auto lookupFormSafe = [dh](std::string_view a_modName, std::uint32_t a_localID) -> RE::TESForm* {
+			const auto* file = dh->LookupModByName(a_modName);
+			if (!file || file->compileIndex == 0xFF) {
+				return nullptr;
+			}
+			const bool isLight = (file->compileIndex == 0xFE);
+			const std::uint32_t masked = isLight ? (a_localID & 0x00000FFFu) : (a_localID & 0x00FFFFFFu);
+			const std::uint32_t fullID = (static_cast<std::uint32_t>(file->compileIndex) << 24) |
+										 (isLight ? (static_cast<std::uint32_t>(file->smallFileCompileIndex) << 12) : 0u) |
+										 masked;
+			return RE::TESForm::GetFormByID(fullID);
+		};
+
+		auto armaTargetsRace = [](const RE::TESObjectARMA* a_arma, const RE::TESRace* a_race) -> bool {
+			if (!a_arma || !a_race) return false;
+			if (a_arma->formRace == a_race) return true;
+			for (const auto* r : a_arma->additionalRaces) {
+				if (r == a_race) return true;
+			}
+			return false;
+		};
+
+		std::vector<fs::path> manifests;
+		for (const auto& entry : fs::directory_iterator(dir, ec)) {
+			if (entry.is_regular_file() && ToLower(entry.path().extension().string()) == ".txt") {
+				manifests.push_back(entry.path());
+			}
+		}
+		if (manifests.empty()) {
+			return;
+		}
+		std::sort(manifests.begin(), manifests.end());
+
+		std::size_t linkedCount = 0;
+		std::size_t skippedCount = 0;
+		std::unordered_set<std::uint32_t> touchedArmos;
+
+		for (const auto& mf : manifests) {
+			std::ifstream in(mf);
+			std::string line;
+			while (std::getline(in, line)) {
+				const auto hashPos = line.find_first_of("#;");
+				if (hashPos != std::string::npos) line.resize(hashPos);
+				const std::string trimmed = Trim(line);
+				if (trimmed.empty()) continue;
+
+				// Format: armo_plugin|armo_local_hex|indx|arma_plugin|arma_local_hex
+				std::array<std::string_view, 5> parts{};
+				std::size_t start = 0;
+				std::size_t partIdx = 0;
+				while (partIdx < 5) {
+					const auto bar = trimmed.find('|', start);
+					if (bar == std::string::npos) {
+						parts[partIdx++] = std::string_view(trimmed).substr(start);
+						break;
+					}
+					parts[partIdx++] = std::string_view(trimmed).substr(start, bar - start);
+					start = bar + 1;
+				}
+				if (partIdx != 5) {
+					++skippedCount;
+					continue;
+				}
+
+				std::uint32_t armoLocal = 0;
+				std::uint32_t armaLocal = 0;
+				std::uint16_t indx = 0;
+				try {
+					armoLocal = static_cast<std::uint32_t>(std::stoul(std::string(Trim(parts[1])), nullptr, 16));
+					indx = static_cast<std::uint16_t>(std::stoul(std::string(Trim(parts[2])), nullptr, 10));
+					armaLocal = static_cast<std::uint32_t>(std::stoul(std::string(Trim(parts[4])), nullptr, 16));
+				} catch (...) {
+					++skippedCount;
+					continue;
+				}
+
+				auto* armoForm = lookupFormSafe(Trim(parts[0]), armoLocal);
+				auto* armaForm = lookupFormSafe(Trim(parts[3]), armaLocal);
+				auto* armo = armoForm ? armoForm->As<RE::TESObjectARMO>() : nullptr;
+				auto* arma = armaForm ? armaForm->As<RE::TESObjectARMA>() : nullptr;
+				if (!armo || !arma || !arma->formRace) {
+					++skippedCount;
+					continue;
+				}
+
+				// Honor AuthorOptOut / ExcludeRace even on pre-built headgear manifests
+				const std::string rEdid = arma->formRace->formEditorID.c_str() ? arma->formRace->formEditorID.c_str() : "";
+				std::string rPlug;
+				if (const auto* rf = arma->formRace->GetFile(0); rf && rf->filename[0]) {
+					rPlug = rf->filename;
+				}
+				if (AuthorOptOut::IsOptedOut(rPlug, rEdid) || _config.excludedRaceEdids.contains(ToLower(rEdid))) {
+					++skippedCount;
+					continue;
+				}
+
+				const std::uint32_t newSlots = arma->BGSBipedObjectForm::GetFilledSlots();
+				bool alreadyLinked = false;
+				bool hasExistingRaceRefit = false;
+				std::int8_t maxHumanPrio[2] = { 0, 0 };
+
+				for (const auto& existing : armo->modelArray) {
+					const auto* ea = existing.armorAddon;
+					if (!ea) continue;
+					if (ea == arma) {
+						alreadyLinked = true;
+						break;
+					}
+					const std::uint32_t eaSlots = ea->BGSBipedObjectForm::GetFilledSlots();
+					if ((eaSlots & newSlots) == 0) continue;
+
+					if (ea->formRace == _humanRace) {
+						maxHumanPrio[0] = std::max(maxHumanPrio[0], ea->data.priorities[0]);
+						maxHumanPrio[1] = std::max(maxHumanPrio[1], ea->data.priorities[1]);
+					} else if (armaTargetsRace(ea, arma->formRace)) {
+						// Author or another mod already ships a dedicated ARMA for this race on these slots
+						hasExistingRaceRefit = true;
+					}
+				}
+
+				if (alreadyLinked || hasExistingRaceRefit) {
+					++skippedCount;
+					continue;
+				}
+
+				// Guarantee strictly higher priority than HumanRace's ARMA so BipedAnim::SetBipedPart
+				// unconditionally selects our refitted mesh over HumanRace even when textureCount == 0.
+				for (int s = 0; s < 2; ++s) {
+					const std::int8_t needed = (maxHumanPrio[s] < 127)
+						? static_cast<std::int8_t>(maxHumanPrio[s] + 1)
+						: static_cast<std::int8_t>(127);
+					if (arma->data.priorities[s] < needed) {
+						arma->data.priorities[s] = needed;
+					}
+				}
+
+				RE::TESObjectARMO::ArmorAddon entry{};
+				entry.index = indx;
+				entry.armorAddon = arma;
+				armo->modelArray.push_back(entry);
+
+				++linkedCount;
+				touchedArmos.insert(armo->GetFormID());
+			}
+		}
+
+		_linkedHeadgearArmas = linkedCount;
+		_linkedHeadgearArmos = touchedArmos.size();
+		F4SE::log::info(
+			"Linked {} refitted headgear ARMA(s) across {} ARMO(s) from {} manifest(s) (skipped {})",
+			linkedCount, touchedArmos.size(), manifests.size(), skippedCount);
 	}
 
 	void RaceRegistry::DumpDiscoveredJson() const

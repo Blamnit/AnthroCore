@@ -13,6 +13,7 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DLL_SRC = os.path.join(ROOT, "f4se_plugin", "build", "AnthroCore.dll")
 INI_SRC = os.path.join(ROOT, "f4se_plugin", "AnthroCore.ini")
+SCRIPTS_SRC = os.path.join(ROOT, "scripts")
 README_SRC = os.path.join(ROOT, "README.md")
 MO2_DST_DEFAULT = os.path.join(os.environ.get("MO2_MODS_DIR", r"C:\Modding\MO2\mods"), "AnthroCore")
 
@@ -30,6 +31,8 @@ def deploy(include_ini: bool, headgear_dir: str, mo2_dst: str, zip_path: str):
         cfg_dir = os.path.join(f4se_dir, "AnthroCore")
         os.makedirs(cfg_dir, exist_ok=True)
         shutil.copy2(INI_SRC, os.path.join(cfg_dir, "AnthroCore.ini"))
+    if os.path.isdir(SCRIPTS_SRC):
+        shutil.copytree(SCRIPTS_SRC, os.path.join(stage, "Scripts"), dirs_exist_ok=True)
     if os.path.isfile(README_SRC):
         shutil.copy2(README_SRC, os.path.join(stage, "README.md"))
 

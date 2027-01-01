@@ -47,6 +47,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/F4SE/Plugins/AnthroCore | Out-Null
           Copy-Item f4se_plugin/build/AnthroCore.dll dist/F4SE/Plugins/AnthroCore.dll
           Copy-Item f4se_plugin/AnthroCore.ini dist/F4SE/Plugins/AnthroCore/AnthroCore.ini
+          if (Test-Path scripts) { Copy-Item scripts dist/Scripts -Recurse -Force }
           Copy-Item README.md dist/README.md
           Copy-Item LICENSE dist/LICENSE
           Compress-Archive -Path dist/* -DestinationPath AnthroCore-F4SE-Windows-x64.zip -Force

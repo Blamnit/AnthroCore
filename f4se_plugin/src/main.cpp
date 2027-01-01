@@ -1,3 +1,4 @@
+#include "MenuFrameworkUI.h"
 #include "RacePicker.h"
 #include "RaceRegistry.h"
 #include "RuntimeController.h"
@@ -156,6 +157,9 @@ namespace
 	{
 		if (!a_msg) return;
 		switch (a_msg->type) {
+		case F4SE::MessagingInterface::kPostPostLoad:
+			AnthroCore::MenuFrameworkUI::TryRegister();
+			break;
 		case F4SE::MessagingInterface::kPreLoadGame:
 		case F4SE::MessagingInterface::kNewGame:
 			AnthroCore::RacePicker::GetSingleton().ResetSessionState();

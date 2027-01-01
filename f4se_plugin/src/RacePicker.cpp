@@ -1403,7 +1403,41 @@ namespace AnthroCore
 		const auto& reg = RaceRegistry::GetSingleton();
 		const auto& races = reg.GetAllRaces();
 
-		// Build flat option list: index 0 = Human, 1..N = discovered playable custom races
+		// Build flat option list: index 0 = Human, 1..N = discovered playable custom races.
+		// When multiple mods define a race with the same display name (e.g. "Cheetah" in both
+		// FFO and Felines), append the source plugin stem so the player can tell them apart:
+		//   "Cheetah (FFO)" vs "Cheetah (Felines)"
+		auto toLower = [](std::string_view s) {
+			std::string out;
+			out.reserve(s.size());
+			for (unsigned char c : s) {
+				out.push_back(static_cast<char>(std::tolower(c)));
+			}
+			return out;
+		};
+		auto stripPluginExt = [&](std::string_view plugin) -> std::string {
+			if (plugin.size() > 4) {
+				const std::string ext = toLower(plugin.substr(plugin.size() - 4));
+				if (ext == ".esp" || ext == ".esm" || ext == ".esl") {
+					return std::string(plugin.substr(0, plugin.size() - 4));
+				}
+			}
+			return std::string(plugin);
+		};
+
+		std::unordered_map<std::string, std::size_t> nameCounts;
+		std::unordered_map<std::string, std::size_t> namePluginCounts;
+		nameCounts.reserve(races.size());
+		namePluginCounts.reserve(races.size());
+		for (const auto& dr : races) {
+			const char* nm = dr->race->GetFullName();
+			const std::string base = (nm && nm[0]) ? std::string(nm) : dr->edid;
+			const std::string lowBase = toLower(base);
+			++nameCounts[lowBase];
+			const std::string stem = stripPluginExt(dr->pluginName);
+			++namePluginCounts[lowBase + "|" + toLower(stem)];
+		}
+
 		struct Option
 		{
 			std::string label;
@@ -1414,7 +1448,23 @@ namespace AnthroCore
 		opts.push_back({ "Human (Vanilla)", reg.GetHumanRace() });
 		for (const auto& dr : races) {
 			const char* nm = dr->race->GetFullName();
-			std::string label = (nm && nm[0]) ? std::string(nm) : dr->edid;
+			std::string base = (nm && nm[0]) ? std::string(nm) : dr->edid;
+			const std::string lowBase = toLower(base);
+			std::string label;
+			if (nameCounts[lowBase] > 1u) {
+				const std::string stem = stripPluginExt(dr->pluginName);
+				if (!stem.empty()) {
+					if (namePluginCounts[lowBase + "|" + toLower(stem)] > 1u) {
+						label = fmt::format("{} ({} - {})", base, stem, dr->edid);
+					} else {
+						label = fmt::format("{} ({})", base, stem);
+					}
+				} else {
+					label = fmt::format("{} ({})", base, dr->edid);
+				}
+			} else {
+				label = std::move(base);
+			}
 			opts.push_back({ std::move(label), dr->race });
 		}
 
