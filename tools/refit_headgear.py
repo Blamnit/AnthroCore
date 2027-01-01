@@ -179,11 +179,11 @@ def compute_head_bone_weights(nf: NifFile, ts: dict, v_hs: np.ndarray, include_n
     """
     Returns per-vertex weight [0..1] indicating how strongly each vertex belongs to the head
     (vs. chest/shoulders/breast/collarbone drapes), combined with a torso Z-floor safety taper.
-    When include_neck=True (used for collision resolution on hoods/collars), Neck bones and
-    any neck-level collar vertices above Z=-4.5 get full collision weight down to Z=-9.5 so
-    thick anthro necks/jaws don't clip through hood collars while chest drapes stay untouched.
+    When include_neck=True (used for collision resolution on hoods/collars), Neck bones are
+    included down to Z=-8.0 while Chest/Collarbone armor gorgets (e.g. Mechanist Helmet neck
+    ring) stay pinned to the universal vanilla neck seam instead of distorting downward.
     """
-    z_floor = smoothstep(-10.0, -7.0, v_hs[:, 2]) if include_neck else smoothstep(-8.5, -4.0, v_hs[:, 2])
+    z_floor = smoothstep(-8.5, -5.0, v_hs[:, 2]) if include_neck else smoothstep(-8.5, -4.0, v_hs[:, 2])
     if ts["skin"] >= 0:
         sk = parse_skin_instance(nf, ts["skin"])
         bnames = sk["bone_names"]
@@ -196,9 +196,9 @@ def compute_head_bone_weights(nf: NifFile, ts: dict, v_hs: np.ndarray, include_n
             bidx = np.asarray(ts["bone_indices"], dtype=np.int32)
             hw = np.clip(np.sum(w * bone_mask[np.clip(bidx, 0, len(bnames) - 1)], axis=1), 0.0, 1.0)
             if include_neck:
-                # Neck-height hood collars often blend partially onto Chest_skin at Z=-5..-6;
-                # guarantee full collision clearance above Z=-4.5 fading smoothly down to Z=-7.5.
-                hw = np.maximum(hw, smoothstep(-7.5, -4.5, v_hs[:, 2]))
+                # Only guarantee jaw/upper-neck clearance above Z=-4.2; leave lower chest/collarbone
+                # armor gorgets (Z < -5.5) governed strictly by their Head+Neck bone weights!
+                hw = np.maximum(hw, smoothstep(-5.5, -3.5, v_hs[:, 2]))
             return hw * z_floor
     return z_floor
 
@@ -433,21 +433,43 @@ class AgnosticHeadgearRefitter:
         cur = pts.copy()
         wmask = np.ones(len(pts), dtype=np.float32) if weight_mask is None else np.clip(weight_mask, 0.0, 1.0)
 
-        # Identify inward-facing inner-lining vertices (normals pointing toward head_pivot):
-        # Inner linings / interior back-of-hood caps (e.g. BoS Hood, Trapper Hood, Crow Mask)
-        # must NEVER collide independently with the skull (which blasts them out through brow
-        # rims or chin straps!). Instead, only the outer shell collides, and nearby inner-lining
-        # vertices smoothly inherit their outer shell's displacement so they stay neatly tucked.
+        # Medial head+neck spine reference: above Z=-1.5 uses cranium head_pivot; below Z=-1.5
+        # transitions smoothly to the vertical neck centerline (0, -0.8, z) so radial tests and
+        # push directions at the neck are HORIZONTAL (expanding collars cleanly around the neck
+        # instead of crushing them -3u straight down into an accordion!).
+        def spine_center(p: np.ndarray) -> np.ndarray:
+            t_neck = smoothstep(-1.0, -5.0, p[:, 2])
+            sx = np.zeros(len(p), dtype=np.float32)
+            sy = (1.0 - t_neck) * float(self.head_pivot[1]) + t_neck * (-0.8)
+            sz = (1.0 - t_neck) * float(self.head_pivot[2]) + t_neck * p[:, 2]
+            return np.stack([sx, sy, sz], axis=1)
+
+        # Identify inward-facing inner-lining vertices AND deep interior occlusion baffles:
+        #  - Inside cranium: spherical r0 < 4.8 catches brain baffles (BoS Hood Y=+0.5 cap)
+        #  - Inside central throat/spine core (all Z below head_pivot): hypot(x, y) < 2.6 closes
+        #    any vertical gap on high-eyed races (e.g. FFO/K9 head_pivot.z=+4.6..+5.5) where lifted
+        #    throat-plug vertices otherwise slip between r_sph0 < 4.8 and Z < -1.8!
+        #  - Inside lower neck (Z < -1.8): cylindrical radius < 3.8 around (0, -0.8) catches wider
+        #    neck-cap plugs (BoS Hood, Marine UnderArmor, SentryBot, Mechanist Helmet bottom seal)
         is_inner = np.zeros(len(pts), dtype=bool)
-        r0 = np.linalg.norm(pts - self.head_pivot[None, :], axis=1)
-        is_deep_baffle = r0 < 4.8
+        sc0 = spine_center(pts)
+        rad_vec0 = pts - sc0
+        r_spine0 = np.linalg.norm(rad_vec0, axis=1)
+        r_sph0 = np.linalg.norm(pts - self.head_pivot[None, :], axis=1)
+        r_throat_xy0 = np.hypot(pts[:, 0], pts[:, 1])
+        r_neck_xy0 = np.hypot(pts[:, 0], pts[:, 1] + 0.8)
+        is_deep_baffle = (
+            (r_sph0 < 4.8)
+            | ((pts[:, 2] < float(self.head_pivot[2])) & (r_throat_xy0 < 2.6))
+            | ((pts[:, 2] < -1.8) & (r_neck_xy0 < 3.8))
+        )
         if len(tris) > 0:
             fn = np.cross(pts[tris[:, 1]] - pts[tris[:, 0]], pts[tris[:, 2]] - pts[tris[:, 0]])
             vn = np.zeros_like(pts)
             for k_c in range(3):
                 np.add.at(vn, tris[:, k_c], fn)
             vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-6)
-            rad0 = (pts - self.head_pivot[None, :]) / np.maximum(r0[:, None], 1e-6)
+            rad0 = rad_vec0 / np.maximum(r_spine0[:, None], 1e-6)
             cand_inner = (np.sum(vn * rad0, axis=1) < -0.25) | is_deep_baffle
             # Only treat as interior lining when an actual outer shell exists (>= 35% outer verts)
             if np.mean(~cand_inner) >= 0.35:
@@ -464,48 +486,74 @@ class AgnosticHeadgearRefitter:
             delta = cur - nearest
             sdist = np.sum(delta * nrm, axis=1)
             dist = np.sqrt(d2)
-            # Radial guard: a headgear vertex sitting farther from head_pivot than the nearest
-            # skull point is OUTSIDE the skull (e.g. above an ear-cutout rim), never penetrating!
-            cur_r = np.linalg.norm(cur - self.head_pivot[None, :], axis=1)
-            near_r = np.linalg.norm(nearest - self.head_pivot[None, :], axis=1)
+            # Radial guard relative to the medial head+neck spine: a headgear vertex sitting
+            # farther from the spine than the nearest skull/neck point is OUTSIDE, never penetrating!
+            sc_cur = spine_center(cur)
+            sc_near = spine_center(nearest)
+            cur_r = np.linalg.norm(cur - sc_cur, axis=1)
+            near_r = np.linalg.norm(nearest - sc_near, axis=1)
             radially_inside = cur_r < (near_r + clearance)
             close = (dist < 5.0) & (outer_w > 0.05) & radially_inside
             pen = close & (sdist < clearance)
             push_mag = np.where(pen, np.clip(clearance - sdist, 0.0, 6.0), 0.0) * outer_w
 
-            # Also check triangle centroids gently on outer-facing triangles so large low-poly
-            # triangles don't slice through curved skulls/chins, capped softly so crowns never spike.
+            # Also check triangle centroids gently on normal exterior face/skull triangles so large
+            # low-poly triangles don't slice through curved skulls/chins — excluding giant flat
+            # underside/neck sealing caps (max_edge >= 5.5, Z <= -4.0, or downward-facing caps)
+            # so rigid gorgets like Mechanist Helmet never spike downward!
             if len(tris) > 0:
-                tri_c = cur[tris].mean(axis=1)
-                c_idx, c_d2 = chunked_nearest(tri_c, sub_v)
-                c_near = sub_v[c_idx]
-                c_sd = np.sum((tri_c - c_near) * sub_n[c_idx], axis=1)
-                c_r = np.linalg.norm(tri_c - self.head_pivot[None, :], axis=1)
-                c_nr = np.linalg.norm(c_near - self.head_pivot[None, :], axis=1)
-                tri_outer = ~(is_inner[tris[:, 0]] | is_inner[tris[:, 1]] | is_inner[tris[:, 2]])
-                c_pen = tri_outer & (c_r < c_nr + clearance * 0.75) & (np.sqrt(c_d2) < 4.0) & (c_sd < clearance * 0.75)
-                if np.any(c_pen):
-                    c_push = np.where(c_pen, np.clip(clearance * 0.75 - c_sd, 0.0, 1.8), 0.0)
-                    v_c_push = np.zeros(len(cur), dtype=np.float32)
-                    for col_k in range(3):
-                        np.maximum.at(v_c_push, tris[:, col_k], c_push)
-                    v_c_push *= outer_w
-                    push_mag = np.maximum(push_mag, v_c_push)
-                    pen = pen | (v_c_push > 0.02)
+                v0_t = cur[tris[:, 0]]
+                v1_t = cur[tris[:, 1]]
+                v2_t = cur[tris[:, 2]]
+                tri_c = (v0_t + v1_t + v2_t) * (1.0 / 3.0)
+                e01 = np.linalg.norm(v1_t - v0_t, axis=1)
+                e12 = np.linalg.norm(v2_t - v1_t, axis=1)
+                e20 = np.linalg.norm(v0_t - v2_t, axis=1)
+                max_edge = np.maximum(np.maximum(e01, e12), e20)
+                tfn = np.cross(v1_t - v0_t, v2_t - v0_t)
+                tfn /= np.maximum(np.linalg.norm(tfn, axis=1, keepdims=True), 1e-6)
+                t_sc = spine_center(tri_c)
+                t_rad = tri_c - t_sc
+                t_rad_n = t_rad / np.maximum(np.linalg.norm(t_rad, axis=1, keepdims=True), 1e-6)
+                tri_valid = (
+                    ~(is_inner[tris[:, 0]] | is_inner[tris[:, 1]] | is_inner[tris[:, 2]])
+                    & (tri_c[:, 2] > -4.0)
+                    & (max_edge < 5.5)
+                    & (np.sum(tfn * t_rad_n, axis=1) > -0.05)
+                )
+                if np.any(tri_valid):
+                    c_idx, c_d2 = chunked_nearest(tri_c, sub_v)
+                    c_near = sub_v[c_idx]
+                    c_sd = np.sum((tri_c - c_near) * sub_n[c_idx], axis=1)
+                    c_r = np.linalg.norm(tri_c - t_sc, axis=1)
+                    c_nr = np.linalg.norm(c_near - spine_center(c_near), axis=1)
+                    c_pen = tri_valid & (c_r < c_nr + clearance * 0.75) & (np.sqrt(c_d2) < 4.0) & (c_sd < clearance * 0.75)
+                    if np.any(c_pen):
+                        c_push = np.where(c_pen, np.clip(clearance * 0.75 - c_sd, 0.0, 1.8), 0.0)
+                        v_c_push = np.zeros(len(cur), dtype=np.float32)
+                        for col_k in range(3):
+                            np.maximum.at(v_c_push, tris[:, col_k], c_push)
+                        v_c_push *= outer_w
+                        push_mag = np.maximum(push_mag, v_c_push)
+                        pen = pen | (v_c_push > 0.02)
 
             if not np.any(pen):
                 break
-            rad = cur - self.head_pivot[None, :]
+            rad = cur - sc_cur
             rad_n = rad / np.maximum(np.linalg.norm(rad, axis=1, keepdims=True), 1e-6)
-            # Guarantee push direction always has a strictly outward component so concave orbital
-            # or under-chin normals can never pull a vertex inward or downward into the face.
+            # Guarantee push direction always has a strictly outward component from the medial spine
             n_out = np.where((np.sum(nrm * rad_n, axis=1) > 0.0)[:, None], nrm, rad_n)
             push_dir = 0.60 * n_out + 0.40 * rad_n
             push_dir /= np.maximum(np.linalg.norm(push_dir, axis=1, keepdims=True), 1e-6)
             disp = push_dir * push_mag[:, None]
+            # Never telescope/crush neck collars vertically downward below Z=-2.5: damp vertical
+            # collision displacement smoothly into pure horizontal radial expansion around the neck!
+            neck_z_damp = smoothstep(-6.0, -2.0, cur[:, 2])
+            disp[:, 2] *= neck_z_damp
             if smooth_iters > 0 and len(u) > 0:
                 disp = smooth_field(disp, u, v_adj, deg, iters=smooth_iters, alpha=0.45)
                 disp[pen] = np.maximum(np.linalg.norm(disp[pen], axis=1, keepdims=True), push_mag[pen, None] * 0.90) * push_dir[pen]
+                disp[:, 2] *= neck_z_damp
                 disp *= outer_w[:, None]
             cur = cur + disp
 
@@ -523,8 +571,8 @@ class AgnosticHeadgearRefitter:
 
         idx_f, d2_f = chunked_nearest(cur, sub_v)
         sdist_f = np.sum((cur - sub_v[idx_f]) * sub_n[idx_f], axis=1)
-        cur_rf = np.linalg.norm(cur - self.head_pivot[None, :], axis=1)
-        near_rf = np.linalg.norm(sub_v[idx_f] - self.head_pivot[None, :], axis=1)
+        cur_rf = np.linalg.norm(cur - spine_center(cur), axis=1)
+        near_rf = np.linalg.norm(sub_v[idx_f] - spine_center(sub_v[idx_f]), axis=1)
         close_f = (~is_inner) & (np.sqrt(d2_f) < 3.5) & (wmask > 0.25)
         if np.any(close_f):
             pen_f = (sdist_f < 0.0) & (cur_rf < near_rf)

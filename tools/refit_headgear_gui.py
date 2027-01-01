@@ -1116,15 +1116,30 @@ class HeadgearRefitGUI(tk.Tk):
                 v0 = fv[ft[:, 0]]
                 fn = np.cross(fv[ft[:, 1]] - v0, fv[ft[:, 2]] - v0)
                 fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-6)
-                rad = tri_c - self._refitter.head_pivot[None, :]
+                piv = self._refitter.head_pivot
+                def _spine(p: np.ndarray) -> np.ndarray:
+                    tn = rh.smoothstep(-1.0, -5.0, p[:, 2])
+                    return np.stack([
+                        np.zeros(len(p), dtype=np.float32),
+                        (1.0 - tn) * float(piv[1]) + tn * (-0.8),
+                        (1.0 - tn) * float(piv[2]) + tn * p[:, 2],
+                    ], axis=1)
+                sc_c = _spine(tri_c)
+                rad = tri_c - sc_c
                 rad_n = rad / np.maximum(np.linalg.norm(rad, axis=1, keepdims=True), 1e-6)
                 is_outer_tri = np.sum(fn * rad_n, axis=1) >= -0.25
                 nidx, nd2 = rh.chunked_nearest(tri_c, self._refitter.skull_v)
                 c_near = self._refitter.skull_v[nidx]
                 signed = np.sum((tri_c - c_near) * self._refitter.skull_n[nidx], axis=1)
-                c_r = np.linalg.norm(tri_c - self._refitter.head_pivot[None, :], axis=1)
-                c_nr = np.linalg.norm(c_near - self._refitter.head_pivot[None, :], axis=1)
-                self._fit_pen_mask = is_outer_tri & (c_r >= 4.8) & (c_r < c_nr) & (np.sqrt(nd2) < 3.0) & (signed < -0.05)
+                c_r = np.linalg.norm(rad, axis=1)
+                c_nr = np.linalg.norm(c_near - _spine(c_near), axis=1)
+                c_sph = np.linalg.norm(tri_c - piv[None, :], axis=1)
+                c_deep = (
+                    (c_sph < 4.8)
+                    | ((tri_c[:, 2] < float(piv[2])) & (np.hypot(tri_c[:, 0], tri_c[:, 1]) < 2.6))
+                    | ((tri_c[:, 2] < -1.8) & (np.hypot(tri_c[:, 0], tri_c[:, 1] + 0.8) < 3.8))
+                )
+                self._fit_pen_mask = is_outer_tri & (~c_deep) & (c_r < c_nr) & (np.sqrt(nd2) < 3.0) & (signed < -0.05)
             else:
                 self._fit_pen_mask = None
 
