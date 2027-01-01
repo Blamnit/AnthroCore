@@ -44,6 +44,124 @@ namespace AnthroCore
 			func(a_npc, a_parts, a_count);
 		}
 
+		// Native Fallout 4 Actor::StopMoving(float a_decelerationMult)
+		// (1.10.163.0 RVA 0x0DAEDA0 -> Address Library REL::ID(940952)).
+		void StopActorMovingNative(RE::Actor* a_actor, float a_decelMult = 1.0f)
+		{
+			if (!a_actor) {
+				return;
+			}
+			using func_t = void (*)(RE::Actor*, float);
+			REL::Relocation<func_t> func{ REL::ID(940952) };
+			func(a_actor, a_decelMult);
+		}
+
+		// Native Fallout 4 BuildABot::InitializeToIdleAnimation(Actor& a_actor, bool a_instant)
+		// (1.10.163.0 RVA 0x09EAAF0 -> Address Library REL::ID(1179906)).
+		// Executes ActionInstantInitializeToBaseState_DO (when a_instant == true) followed by
+		// ActionTurnStop and ActionMoveStop, snapping any actor's animation graph cleanly into
+		// a regular neutral standing pose (MT_Idle) while keeping head-tracking live.
+		bool InitializeToIdleAnimationNative(RE::Actor* a_actor, bool a_instant = true)
+		{
+			if (!a_actor) {
+				return false;
+			}
+			using func_t = bool (*)(RE::Actor&, bool);
+			REL::Relocation<func_t> func{ REL::ID(1179906) };
+			return func(*a_actor, a_instant);
+		}
+
+		// Native Fallout 4 ActorUtils::ChangeAnimFlavor(Actor& a_actor, const BGSKeyword* a_keyword)
+		// (1.10.163.0 RVA 0x0CA5ED0 -> Address Library REL::ID(288731)).
+		bool ChangeAnimFlavorNative(RE::Actor* a_actor, const RE::BGSKeyword* a_keyword)
+		{
+			if (!a_actor) {
+				return false;
+			}
+			using func_t = bool (*)(RE::Actor&, const RE::BGSKeyword*);
+			REL::Relocation<func_t> func{ REL::ID(288731) };
+			return func(*a_actor, a_keyword);
+		}
+
+		RE::BGSKeyword* FindActiveAnimFlavorKeyword(const RE::Actor* a_actor)
+		{
+			if (!a_actor) {
+				return nullptr;
+			}
+			const auto typed = RE::BGSKeyword::GetTypedKeywords();
+			if (!typed) {
+				return nullptr;
+			}
+			const auto& flavors = (*typed)[RE::stl::to_underlying(RE::KeywordType::kAnimFlavor)];
+			for (RE::BGSKeyword* kw : flavors) {
+				if (kw && a_actor->HasKeyword(kw, nullptr)) {
+					return kw;
+				}
+			}
+			return nullptr;
+		}
+
+		// Native Fallout 4 Actor::SetRestrained(bool a_restrained) (0x0D8A0D0 -> REL::ID(316742))
+		// + AI movement cancel (0x0DAEEC0 -> REL::ID(927158)) + kMovementBlocked + Speed=0 +
+		// ActionInstantInitializeToBaseState. Unlike Actor::SetProcessMe(false) (`tai`), this
+		// keeps the animation graph and LooksMenu head-tracking (`spLookTarget`) 100% live in a
+		// regular standing pose while preventing walk-cycle shuffling!
+		void SetActorRestrainedNative(RE::Actor* a_actor, bool a_restrained)
+		{
+			if (!a_actor) {
+				return;
+			}
+			using set_restrained_t = std::uint32_t (*)(RE::Actor*, bool);
+			REL::Relocation<set_restrained_t> setRestrained{ REL::ID(316742) };
+			if (a_restrained) {
+				a_actor->boolFlags.set(RE::Actor::BOOL_FLAGS::kMovementBlocked);
+				setRestrained(a_actor, true);
+				using cancel_move_t = void (*)(RE::Actor*);
+				REL::Relocation<cancel_move_t> cancelMove{ REL::ID(927158) };
+				cancelMove(a_actor);
+				StopActorMovingNative(a_actor, 1.0f);
+				a_actor->SetGraphVariableFloat("Speed", 0.0f);
+				a_actor->SetGraphVariableFloat("SpeedSampled", 0.0f);
+				a_actor->NotifyAnimationGraphImpl("IdleStopInstant");
+				InitializeToIdleAnimationNative(a_actor, true);
+			} else {
+				a_actor->boolFlags.reset(RE::Actor::BOOL_FLAGS::kMovementBlocked);
+				setRestrained(a_actor, false);
+			}
+		}
+
+		// Native Fallout 4 LooksMenuUtils::ShowLooksMenu(target, mode, femaleSpouse, maleSpouse, vendor)
+		// (1.10.163.0 RVA 0x0B42C40 -> Address Library REL::ID(411372)).
+		// mode == 1 opens full character customization without the MQ101 Change Sex button.
+		void ShowLooksMenuNative(RE::TESObjectREFR* a_target, std::uint32_t a_mode = 1u)
+		{
+			if (!a_target) {
+				return;
+			}
+			using func_t = void (*)(RE::TESObjectREFR*, std::uint32_t, RE::TESObjectREFR*, RE::TESObjectREFR*, RE::TESObjectREFR*);
+			REL::Relocation<func_t> func{ REL::ID(411372) };
+			func(a_target, a_mode, nullptr, nullptr, nullptr);
+		}
+
+		// Verified layout of Fallout 4 FreeCameraState (inherits RE::TESCameraState, sizeof == 0x28).
+		// In FreeCameraState::GetRotation (0x141245560) & UpdateMovement (0x141245bb0):
+		//   NiMatrix3::FromEulerAnglesZXY(&mat, yaw /*+0x38*/, pitch /*+0x34*/, 0.0f)
+		struct FreeCameraStateLayout : public RE::TESCameraState
+		{
+			RE::NiPoint3 translation;     // 0x28
+			float pitch;                  // 0x34 (Rotation.x -> aroundX(-pitch))
+			float yaw;                    // 0x38 (Rotation.y -> aroundZ(-yaw))
+			RE::NiPoint2 upDown;          // 0x3C
+			RE::NiPoint2 leftThumbstick;  // 0x44
+			RE::NiPoint2 rightThumbstick; // 0x4C
+			std::int16_t worldZDirection; // 0x54
+			bool runInput;                // 0x56
+			bool lockToZPlane;            // 0x57
+		};
+		static_assert(offsetof(FreeCameraStateLayout, translation) == 0x28);
+		static_assert(offsetof(FreeCameraStateLayout, pitch) == 0x34);
+		static_assert(offsetof(FreeCameraStateLayout, yaw) == 0x38);
+
 		float Wrap2Pi(float a_rad) noexcept
 		{
 			float r = std::fmod(a_rad, kTwoPi);
@@ -88,14 +206,16 @@ namespace AnthroCore
 		void SnapThirdPersonCameraToFacePlayer(
 			RE::PlayerCamera* a_cam,
 			RE::ThirdPersonState* a_tp,
-			float a_playerYaw)
+			float a_playerYaw,
+			float a_desiredDist = 65.0f,
+			float a_yawSwingOffset = 0.0f,
+			float a_heightAdjust = 0.0f)
 		{
 			if (!a_cam || !a_tp) {
 				return;
 			}
-			const float desiredFrontYaw = Wrap2Pi(a_playerYaw + kPi);
+			const float desiredFrontYaw = Wrap2Pi(a_playerYaw + kPi + a_yawSwingOffset);
 
-			constexpr float kDesiredPortraitDist = 65.0f;
 			float minDist = 0.0f;
 			float maxDist = 150.0f;
 			if (auto* s = FindIniSetting("fVanityModeMinDist:Camera"sv)) {
@@ -105,9 +225,9 @@ namespace AnthroCore
 				maxDist = s->GetFloat();
 			}
 			float portraitZoom = (maxDist > minDist + 1.0f)
-				? ((kDesiredPortraitDist - minDist) / (maxDist - minDist))
+				? ((a_desiredDist - minDist) / (maxDist - minDist))
 				: 0.43f;
-			portraitZoom = std::clamp(portraitZoom, 0.12f, 0.85f);
+			portraitZoom = std::clamp(portraitZoom, 0.12f, 0.95f);
 
 			a_tp->zoomingInto1st = false;
 			a_tp->show3rdPersonModel = true;
@@ -116,7 +236,7 @@ namespace AnthroCore
 			a_tp->animatorMode = true;
 			a_tp->targetZoomOffset = portraitZoom;
 			a_tp->currentZoomOffset = portraitZoom;
-			a_tp->cameraHeightAdjust = 0.0f;
+			a_tp->cameraHeightAdjust = a_heightAdjust;
 			a_tp->targetShoulderOffset.x = 0.0f;
 			a_tp->currentShoulderOffset.x = 0.0f;
 
@@ -125,9 +245,9 @@ namespace AnthroCore
 			a_tp->UpdateRotation();
 
 			// Verify result; if UpdateRotation() added playerYaw on top (UseScreenSpaceMovement() == false),
-			// switch to relative offset (pi) so currentYaw lands squarely on desiredFrontYaw.
+			// switch to relative offset (pi + swing) so currentYaw lands squarely on desiredFrontYaw.
 			if (std::fabs(ShortestAngleDiff(a_tp->currentYaw, desiredFrontYaw)) > 0.25f) {
-				a_tp->freeRotation = RE::NiPoint2{ kPi, 0.0f };
+				a_tp->freeRotation = RE::NiPoint2{ Wrap2Pi(kPi + a_yawSwingOffset), 0.0f };
 				a_tp->UpdateRotation();
 			}
 			a_tp->targetShoulderOffset.x = 0.0f;
@@ -453,13 +573,19 @@ namespace AnthroCore
 
 	void RacePicker::InstallSink()
 	{
-		if (_sinkInstalled) {
-			return;
+		if (!_sinkInstalled) {
+			if (auto* ui = RE::UI::GetSingleton()) {
+				ui->RegisterSink<RE::MenuOpenCloseEvent>(static_cast<RE::BSTEventSink<RE::MenuOpenCloseEvent>*>(this));
+				_sinkInstalled = true;
+				F4SE::log::info("Installed AnthroCore MenuOpenCloseEvent sink for MQ101 species picker");
+			}
 		}
-		if (auto* ui = RE::UI::GetSingleton()) {
-			ui->RegisterSink<RE::MenuOpenCloseEvent>(this);
-			_sinkInstalled = true;
-			F4SE::log::info("Installed AnthroCore MenuOpenCloseEvent sink for MQ101 species picker");
+		if (!_looksEventSinkInstalled) {
+			if (auto* lme = LooksMenuEventHelper::GetSingleton()) {
+				lme->RegisterSink(static_cast<RE::BSTEventSink<LooksMenuEvent>*>(this));
+				_looksEventSinkInstalled = true;
+				F4SE::log::info("Installed AnthroCore LooksMenuEvent sink for Body tab camera swing");
+			}
 		}
 	}
 
@@ -597,10 +723,18 @@ namespace AnthroCore
 	void RacePicker::ResetSessionState()
 	{
 		bool releaseLock = false;
+		bool unhidePlayer = false;
+		std::uint32_t pausedSpouseID = 0;
+		RE::BGSKeyword* savedFlavor = nullptr;
 		{
 			std::scoped_lock lk(_mutex);
 			releaseLock = _transitionInputLocked;
+			unhidePlayer = _playerHiddenForSpouse;
+			pausedSpouseID = _spouseAiPaused ? _spouseActorFormID : 0u;
+			savedFlavor = _savedSpouseAnimFlavor;
 			_transitionInputLocked = false;
+			_bodyEditActive = false;
+			_bodyCamBlend = 0.0f;
 			_stage = Stage::kIdle;
 			_headsUpShownThisSession = false;
 			_userSkippedMQ101 = false;
@@ -608,7 +742,14 @@ namespace AnthroCore
 			_reopenLooksMenuAfterSwap = false;
 			_reopenedLooksMenuOpened = false;
 			_needsPostOpenCameraSnap = false;
+			_spouseLooksMenuOpened = false;
+			_needsPostOpenSpouseSnap = false;
+			_spouseAiPaused = false;
+			_playerHiddenForSpouse = false;
+			_wasThirdPersonBeforeSpouse = false;
 			_hasMirrorCloseAnchor = false;
+			_hasPlayerLooksMenuSpot = false;
+			_hasPlayerLooksMenuCamPos = false;
 			_delayTimer = 0.0f;
 			_mirrorExitElapsed = 0.0f;
 			_mirrorPostClearTimer = 0.0f;
@@ -617,11 +758,46 @@ namespace AnthroCore
 			_watchdogRetries = 0;
 			_mirrorClosePos = {};
 			_mirrorCloseYaw = 0.0f;
+			_playerLooksMenuPos = {};
+			_playerLooksMenuYaw = 0.0f;
+			_playerLooksMenuCamPos = {};
+			_spouseActorFormID = 0;
+			_savedSpousePos = {};
+			_savedSpouseYaw = 0.0f;
+			_savedPlayerPosForSpouse = {};
+			_savedPlayerYawForSpouse = 0.0f;
+			_spouseBaseSpot = {};
+			_spouseBaseYaw = 0.0f;
+			_spouseBaseCamPos = {};
+			_spouseCamPos = {};
+			_spouseCamYaw = 0.0f;
+			_savedSpouseAnimFlavor = nullptr;
 			_selectedPlayerRace = nullptr;
 			_selectedSpouseRace = nullptr;
 			_persistedPlayerRaceFormID = 0;
 			_persistedSpouseRaceFormID = 0;
 			_pendingMainThreadAction = nullptr;
+		}
+		if (pausedSpouseID != 0) {
+			if (auto* spouse = RE::TESForm::GetFormByID<RE::Actor>(pausedSpouseID)) {
+				if (savedFlavor) {
+					ChangeAnimFlavorNative(spouse, savedFlavor);
+				}
+				SetActorRestrainedNative(spouse, false);
+			}
+		}
+		if (unhidePlayer) {
+			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+				if (auto* p3d = player->Get3D(false)) {
+					p3d->SetAppCulled(false);
+				}
+			}
+		}
+		if (auto* cam = RE::PlayerCamera::GetSingleton();
+			cam && cam->currentState && cam->currentState->id == RE::CameraStates::kFree) {
+			if (auto fp = cam->GetState(RE::CameraStates::kFirstPerson)) {
+				cam->SetState(fp.get());
+			}
 		}
 		if (releaseLock) {
 			if (auto* pc = RE::PlayerControls::GetSingleton()) {
@@ -674,12 +850,19 @@ namespace AnthroCore
 
 	void RacePicker::OnCosaveRevert(const F4SE::SerializationInterface*)
 	{
-		std::scoped_lock lk(_mutex);
-		_persistedPlayerRaceFormID = 0;
-		_persistedSpouseRaceFormID = 0;
-		_watchdogPollTimer = 0.0f;
-		_watchdogCooldown = 0.0f;
-		_watchdogRetries = 0;
+		std::uint32_t prevPlayer = 0;
+		{
+			std::scoped_lock lk(_mutex);
+			prevPlayer = _persistedPlayerRaceFormID;
+			_persistedPlayerRaceFormID = 0;
+			_persistedSpouseRaceFormID = 0;
+			_watchdogPollTimer = 0.0f;
+			_watchdogCooldown = 0.0f;
+			_watchdogRetries = 0;
+		}
+		if (prevPlayer != 0) {
+			F4SE::log::info("Cosave revert received (cleared persisted species guard 0x{:08X})", prevPlayer);
+		}
 	}
 
 	void RacePicker::OnCosaveSave(const F4SE::SerializationInterface* a_intfc)
@@ -795,21 +978,56 @@ namespace AnthroCore
 			return RE::BSEventNotifyControl::kContinue;
 		}
 
-		std::scoped_lock lk(_mutex);
+		// Track optional post-player Spouse LooksMenu open/close cleanly.
+		// NOTE: PlayerCharacter::Update pauses while CameraStates::kFree (FreeCameraState) is active,
+		// so we dispatch post-open and post-close actions via F4SE::GetTaskInterface()->AddTask()
+		// which runs on the main loop unconditionally even in free-camera mode!
+		bool queueSpouseEnforce = false;
+		bool queueSpouseRestore = false;
+		{
+			std::scoped_lock lk(_mutex);
 
-		// Always track our own reopened LooksMenu (both MQ101 and standalone Papyrus mode)
-		// so camera & player controls are always restored even if EnableMirrorSpeciesPicker=false.
-		if (_stage == Stage::kWaitForReopenedLooksMenuClose) {
-			if (a_event.opening) {
-				_reopenedLooksMenuOpened = true;
-				_needsPostOpenCameraSnap = true;
-			} else if (_reopenedLooksMenuOpened) {
-				_needsPostOpenCameraSnap = false;
-				_stage = Stage::kRestoreAfterReopenedLooksMenu;
-				_delayTimer = 0.15f;
+			// Always track our own reopened LooksMenu (both MQ101 and standalone Papyrus mode)
+			// so camera & player controls are always restored even if EnableMirrorSpeciesPicker=false.
+			if (_stage == Stage::kWaitForReopenedLooksMenuClose) {
+				if (a_event.opening) {
+					_reopenedLooksMenuOpened = true;
+					_needsPostOpenCameraSnap = true;
+				} else if (_reopenedLooksMenuOpened) {
+					_needsPostOpenCameraSnap = false;
+					_stage = Stage::kRestoreAfterReopenedLooksMenu;
+					_delayTimer = 0.15f;
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+
+			if (_stage == Stage::kWaitForSpouseLooksMenuClose) {
+				if (a_event.opening) {
+					_spouseLooksMenuOpened = true;
+					queueSpouseEnforce = true;
+				} else if (_spouseLooksMenuOpened) {
+					_spouseLooksMenuOpened = false;
+					_needsPostOpenSpouseSnap = false;
+					_stage = Stage::kDoneForMQ101;
+					queueSpouseRestore = true;
+				}
+			}
+		}
+
+		if (queueSpouseEnforce) {
+			if (const auto* tasks = F4SE::GetTaskInterface()) {
+				tasks->AddTask([this]() { EnforceSpouseLooksMenuView(); });
 			}
 			return RE::BSEventNotifyControl::kContinue;
 		}
+		if (queueSpouseRestore) {
+			if (const auto* tasks = F4SE::GetTaskInterface()) {
+				tasks->AddTask([this]() { RestoreAfterSpouseLooksMenu(); });
+			}
+			return RE::BSEventNotifyControl::kContinue;
+		}
+
+		std::scoped_lock lk(_mutex);
 
 		const auto& reg = RaceRegistry::GetSingleton();
 		if (!reg.GetConfig().enableMirrorSpeciesPicker || reg.GetRaceCount() == 0 || _pickerDisabledForLaunch) {
@@ -834,6 +1052,45 @@ namespace AnthroCore
 				_stage = Stage::kWaitAfterMirrorClose;
 				_mirrorExitElapsed = 0.0f;
 				_mirrorPostClearTimer = 0.0f;
+			}
+		}
+		return RE::BSEventNotifyControl::kContinue;
+	}
+
+	RE::BSEventNotifyControl RacePicker::ProcessEvent(
+		const LooksMenuEvent& a_event,
+		RE::BSTEventSource<LooksMenuEvent>*)
+	{
+		const bool isStart = (a_event.type == LooksMenuEvent::EventType::kStartBodyEdit);
+		const bool isEnd = (a_event.type == LooksMenuEvent::EventType::kEndBodyEdit);
+		if (!isStart && !isEnd) {
+			return RE::BSEventNotifyControl::kContinue;
+		}
+
+		bool forSpouse = false;
+		bool activeManaged = false;
+		{
+			std::scoped_lock lk(_mutex);
+			if (_stage == Stage::kWaitForReopenedLooksMenuClose && _reopenedLooksMenuOpened) {
+				_bodyEditActive = isStart;
+				activeManaged = true;
+			} else if (_stage == Stage::kWaitForSpouseLooksMenuClose && _spouseLooksMenuOpened) {
+				_bodyEditActive = isStart;
+				activeManaged = true;
+				forSpouse = true;
+			}
+		}
+
+		if (activeManaged) {
+			F4SE::log::info(
+				"LooksMenu Body tab {} ({}) -> swinging camera to {}",
+				isStart ? "entered" : "exited",
+				forSpouse ? "spouse" : "player",
+				isStart ? "full-body 3/4 view" : "portrait framing");
+			if (forSpouse) {
+				if (const auto* tasks = F4SE::GetTaskInterface()) {
+					tasks->AddTask([this, isStart]() { ApplySpouseBodyEditView(isStart); });
+				}
 			}
 		}
 		return RE::BSEventNotifyControl::kContinue;
@@ -941,14 +1198,86 @@ namespace AnthroCore
 			} else if (_stage == Stage::kRestoreAfterReopenedLooksMenu) {
 				_delayTimer -= a_delta;
 				if (_delayTimer <= 0.0f) {
-					_stage = _standaloneMode ? Stage::kIdle : Stage::kDoneForMQ101;
-					action = [this]() { RestorePlayerControlsAndCamera(); };
+					const bool offerSpouse = !_standaloneMode;
+					_stage = offerSpouse ? Stage::kOfferSpouseCustomize : Stage::kIdle;
+					action = [this, offerSpouse]() {
+						RestorePlayerControlsAndCamera();
+						if (offerSpouse) {
+							ShowSpouseCustomizePrompt();
+						}
+					};
+				}
+			} else if (_stage == Stage::kWaitForSpouseStageThenOpenLooksMenu) {
+				_delayTimer -= a_delta;
+				if (_delayTimer <= 0.0f) {
+					const std::uint32_t spouseID = _spouseActorFormID;
+					_stage = Stage::kWaitForSpouseLooksMenuClose;
+					_spouseLooksMenuOpened = false;
+					_needsPostOpenSpouseSnap = false;
+					_delayTimer = 5.0f;
+					action = [this, spouseID]() {
+						auto* spouse = (spouseID != 0) ? RE::TESForm::GetFormByID<RE::Actor>(spouseID) : nullptr;
+						if (!spouse) {
+							F4SE::log::warn("Spouse actor 0x{:08X} unavailable when opening LooksMenu; restoring", spouseID);
+							RestoreAfterSpouseLooksMenu();
+							std::scoped_lock lk2(_mutex);
+							_stage = Stage::kDoneForMQ101;
+							return;
+						}
+						if (_selectedSpouseRace) {
+							VerifyNpcHeadPartsForRace(spouse, _selectedSpouseRace, "pre-SpouseLooksMenu");
+						}
+						F4SE::log::info("Opening Spouse LooksMenu natively on 0x{:08X} (mode=1)", spouseID);
+						ShowLooksMenuNative(spouse, 1u);
+					};
+				}
+			} else if (_stage == Stage::kWaitForSpouseLooksMenuClose) {
+				if (_spouseLooksMenuOpened && _needsPostOpenSpouseSnap) {
+					_needsPostOpenSpouseSnap = false;
+					action = [this]() { EnforceSpouseLooksMenuView(); };
+				} else if (!_spouseLooksMenuOpened) {
+					// Safety fallback: if Spouse LooksMenu never opened within 5s,
+					// restore spouse position/AI and player camera/controls anyway.
+					_delayTimer -= a_delta;
+					if (_delayTimer <= 0.0f) {
+						_stage = Stage::kRestoreAfterSpouseLooksMenu;
+						_delayTimer = 0.0f;
+					}
+				}
+			} else if (_stage == Stage::kRestoreAfterSpouseLooksMenu) {
+				_delayTimer -= a_delta;
+				if (_delayTimer <= 0.0f) {
+					_stage = Stage::kDoneForMQ101;
+					action = [this]() { RestoreAfterSpouseLooksMenu(); };
 				}
 			}
 		}
 
 		if (action) {
 			action();
+		}
+
+		// Smoothly swing & zoom camera between 65u head portrait and 112u full-body 3/4 view
+		// when entering/exiting the Body tab inside our reopened Player LooksMenu.
+		bool updatePlayerBodySwing = false;
+		{
+			std::scoped_lock lk(_mutex);
+			updatePlayerBodySwing = (_stage == Stage::kWaitForReopenedLooksMenuClose && _reopenedLooksMenuOpened);
+		}
+		if (updatePlayerBodySwing) {
+			UpdatePlayerBodyCameraSwing(a_delta);
+		}
+
+		// Keep FreeCameraState pinned like a tripod while staging or editing the Spouse in LooksMenu
+		// so WASD/mouse input inside LooksMenu never drifts the camera off Nate/Nora.
+		bool pinFreeCam = false;
+		{
+			std::scoped_lock lk(_mutex);
+			pinFreeCam = (_stage == Stage::kWaitForSpouseStageThenOpenLooksMenu ||
+						  _stage == Stage::kWaitForSpouseLooksMenuClose);
+		}
+		if (pinFreeCam) {
+			PinSpouseFreeCamera();
 		}
 
 		TickRaceIntegrityWatchdog(a_delta);
@@ -1462,6 +1791,9 @@ namespace AnthroCore
 		bool shouldRestoreX = false;
 		bool restoreAnim = true;
 		bool shouldRestoreAnim = false;
+		bool shouldRestoreFreeCam = false;
+		float restoreTrans = 10.0f;
+		float restoreRot = 3.0f;
 		{
 			std::scoped_lock lk(_mutex);
 			if (_hasSavedOverShoulderX) {
@@ -1474,6 +1806,12 @@ namespace AnthroCore
 				_hasSavedCamNodeAnims = false;
 				shouldRestoreAnim = true;
 			}
+			if (_hasSavedFreeCamSpeeds) {
+				restoreTrans = _savedFreeCamTransSpeed;
+				restoreRot = _savedFreeCamRotSpeed;
+				_hasSavedFreeCamSpeeds = false;
+				shouldRestoreFreeCam = true;
+			}
 		}
 		if (shouldRestoreX) {
 			if (auto* s = FindIniSetting("fOverShoulderPosX:Camera"sv)) {
@@ -1485,6 +1823,14 @@ namespace AnthroCore
 			if (auto* anim = FindIniSetting("bApplyCameraNodeAnimations:Camera"sv)) {
 				anim->SetBinary(restoreAnim);
 				F4SE::log::info("Restored bApplyCameraNodeAnimations -> {}", restoreAnim);
+			}
+		}
+		if (shouldRestoreFreeCam) {
+			if (auto* s = FindIniSetting("fFreeCameraTranslationSpeed:Camera"sv)) {
+				s->SetFloat(restoreTrans);
+			}
+			if (auto* s = FindIniSetting("fFreeCameraRotationSpeed:Camera"sv)) {
+				s->SetFloat(restoreRot);
 			}
 		}
 	}
@@ -1527,6 +1873,13 @@ namespace AnthroCore
 				player->SetPosition(newPos, true);
 			}
 			player->SetAngleOnReference(RE::NiPoint3{ 0.0f, 0.0f, anchorYaw });
+			{
+				std::scoped_lock lk(_mutex);
+				_playerLooksMenuPos = newPos;
+				_playerLooksMenuYaw = anchorYaw;
+				_hasPlayerLooksMenuSpot = true;
+				_hasPlayerLooksMenuCamPos = false;
+			}
 			F4SE::log::info(
 				"Positioned player for post-mirror LooksMenu (extraStep={:.1f}u): ({:.1f},{:.1f},{:.1f}) -> ({:.1f},{:.1f},{:.1f}) yaw={:.2f}",
 				extraStep, curPos.x, curPos.y, curPos.z, newPos.x, newPos.y, newPos.z, anchorYaw);
@@ -1560,6 +1913,16 @@ namespace AnthroCore
 			std::scoped_lock lk(_mutex);
 			releaseLock = _transitionInputLocked;
 			_transitionInputLocked = false;
+			_bodyEditActive = false;
+			_bodyCamBlend = 0.0f;
+		}
+		// Lazy-register LooksMenuEvent sink in case LooksMenuEventHelper initialized after kGameDataReady
+		if (!_looksEventSinkInstalled) {
+			if (auto* lme = LooksMenuEventHelper::GetSingleton()) {
+				lme->RegisterSink(static_cast<RE::BSTEventSink<LooksMenuEvent>*>(this));
+				_looksEventSinkInstalled = true;
+				F4SE::log::info("Installed AnthroCore LooksMenuEvent sink for Body tab camera swing (lazy)");
+			}
 		}
 		if (releaseLock) {
 			if (auto* pc = RE::PlayerControls::GetSingleton()) {
@@ -1587,19 +1950,101 @@ namespace AnthroCore
 		if (curStateId == static_cast<std::uint32_t>(RE::CameraStates::k3rdPerson)) {
 			SnapThirdPersonCameraToFacePlayer(cam, tp.get(), playerYaw);
 		}
+		RE::NiPoint3 camWorld{};
+		if (cam->cameraRoot) {
+			camWorld = cam->cameraRoot->world.translate;
+			std::scoped_lock lk(_mutex);
+			_playerLooksMenuCamPos = camWorld;
+			_hasPlayerLooksMenuCamPos = true;
+		}
 		F4SE::log::info(
-			"Post-LooksMenu-open camera check (stateId={}, playerYaw={:.2f}, curYaw={:.2f}, heading={:.2f}, tgtSh=({:.1f},{:.1f},{:.1f}), curSh=({:.1f},{:.1f},{:.1f}), rootOff=({:.1f},{:.1f},{:.1f}))",
+			"Post-LooksMenu-open camera check (stateId={}, playerYaw={:.2f}, curYaw={:.2f}, heading={:.2f}, camWorld=({:.1f},{:.1f},{:.1f}), tgtSh=({:.1f},{:.1f},{:.1f}), curSh=({:.1f},{:.1f},{:.1f}), rootOff=({:.1f},{:.1f},{:.1f}))",
 			curStateId, playerYaw, tp->currentYaw, cam->heading,
+			camWorld.x, camWorld.y, camWorld.z,
 			tp->targetShoulderOffset.x, tp->targetShoulderOffset.y, tp->targetShoulderOffset.z,
 			tp->currentShoulderOffset.x, tp->currentShoulderOffset.y, tp->currentShoulderOffset.z,
 			tp->rootOffset.x, tp->rootOffset.y, tp->rootOffset.z);
 	}
 
+	void RacePicker::UpdatePlayerBodyCameraSwing(float a_delta)
+	{
+		if (a_delta <= 0.0f || a_delta > 0.25f) {
+			return;
+		}
+
+		float target = 0.0f;
+		float prevBlend = 0.0f;
+		float curBlend = 0.0f;
+		bool slideInBathroom = false;
+		RE::NiPoint3 baseSpot{};
+		float baseYaw = 0.0f;
+		{
+			std::scoped_lock lk(_mutex);
+			target = _bodyEditActive ? 1.0f : 0.0f;
+			prevBlend = _bodyCamBlend;
+			if (std::fabs(prevBlend - target) < 1e-4f) {
+				return;
+			}
+			const float rate = _bodyEditActive ? 2.4f : 2.8f; // ~0.40s smooth glide
+			if (prevBlend < target) {
+				_bodyCamBlend = std::min(target, prevBlend + a_delta * rate);
+			} else {
+				_bodyCamBlend = std::max(target, prevBlend - a_delta * rate);
+			}
+			curBlend = _bodyCamBlend;
+			slideInBathroom = !_standaloneMode && _hasPlayerLooksMenuSpot;
+			baseSpot = _playerLooksMenuPos;
+			baseYaw = _playerLooksMenuYaw;
+		}
+
+		// Smoothstep easing for cinematic camera swing
+		const float s = curBlend * curBlend * (3.0f - 2.0f * curBlend);
+
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		if (!player || !cam) {
+			return;
+		}
+
+		// In Sanctuary's compact bathroom, slide player up to 38u back toward the open hallway
+		// doorway while on Body tab so the mirror wall doesn't clamp camera zoom at 65u.
+		if (slideInBathroom) {
+			const float backX = -std::sin(baseYaw);
+			const float backY = -std::cos(baseYaw);
+			constexpr float kBodyStepBack = 38.0f;
+			const RE::NiPoint3 pPos{
+				baseSpot.x + backX * (kBodyStepBack * s),
+				baseSpot.y + backY * (kBodyStepBack * s),
+				baseSpot.z
+			};
+			player->SetPosition(pPos, true);
+		}
+
+		if (auto tp = cam->GetState<RE::ThirdPersonState>()) {
+			const float playerYaw = slideInBathroom ? baseYaw : player->data.angle.z;
+			const float dist = 65.0f + (112.0f - 65.0f) * s;
+			const float yawSwing = 0.28f * s;     // gentle ~16 deg 3/4 hero-angle swing
+			const float heightDrop = -24.0f * s;  // drop camera aim from head to mid-chest (head-to-feet)
+			SnapThirdPersonCameraToFacePlayer(cam, tp.get(), playerYaw, dist, yawSwing, heightDrop);
+		}
+	}
+
 	void RacePicker::RestorePlayerControlsAndCamera()
 	{
+		bool restoreSpot = false;
+		RE::NiPoint3 baseSpot{};
 		{
 			std::scoped_lock lk(_mutex);
 			_transitionInputLocked = false;
+			restoreSpot = (!_standaloneMode && _hasPlayerLooksMenuSpot && _bodyCamBlend > 0.01f);
+			baseSpot = _playerLooksMenuPos;
+			_bodyEditActive = false;
+			_bodyCamBlend = 0.0f;
+		}
+		if (restoreSpot) {
+			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+				player->SetPosition(baseSpot, true);
+			}
 		}
 		RestoreShoulderOffsetAfterLooksMenu();
 		// Release animator/free-rotation mode on 3rd-person camera so normal movement/look/POV resumes cleanly
@@ -1640,5 +2085,439 @@ namespace AnthroCore
 		F4SE::log::info(
 			"Restored player controls & camera after reopened LooksMenu (prevBlockInput={}, prevCharGen={}, prevInLooksMenu={})",
 			wasBlocked, static_cast<int>(prevCharGen), prevInLooksMenu);
+	}
+
+	void RacePicker::ShowSpouseCustomizePrompt()
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* mgr = RE::MessageMenuManager::GetSingleton();
+		if (!player || !mgr) {
+			std::scoped_lock lk(_mutex);
+			_stage = Stage::kDoneForMQ101;
+			return;
+		}
+
+		const bool playerIsFemale = player->GetNPC() ? (player->GetNPC()->GetSex() == 1) : false;
+		auto* spouse = FindLiveMQ101Spouse(playerIsFemale);
+		if (!spouse) {
+			F4SE::log::info("No live MQ101 spouse actor found after player LooksMenu; skipping spouse customization prompt");
+			std::scoped_lock lk(_mutex);
+			_stage = Stage::kDoneForMQ101;
+			return;
+		}
+
+		const std::uint32_t spouseFormID = spouse->GetFormID();
+		const char* spouseLabel = playerIsFemale ? "Nate (Spouse)" : "Nora (Spouse)";
+		const std::string header = fmt::format("AnthroCore - Customize {}", spouseLabel);
+		const std::string body = fmt::format(
+			"Would you like to customize {}'s appearance now?\n\n"
+			"AnthroCore will briefly place {} in front of you in the bathroom, open LooksMenu, "
+			"and restore everything when you press Done.",
+			spouseLabel, spouseLabel);
+		const std::string btnYes = fmt::format("Customize {}", spouseLabel);
+
+		auto* cb = new LambdaMessageCallback([this, spouseFormID](std::uint8_t a_btn) {
+			std::scoped_lock lk(_mutex);
+			if (a_btn == 0) {
+				_spouseActorFormID = spouseFormID;
+				_pendingMainThreadAction = [this]() { StageSpouseForLooksMenu(); };
+			} else {
+				_stage = Stage::kDoneForMQ101;
+				F4SE::log::info("User chose Skip - Start Playing at post-player spouse customization prompt");
+			}
+		});
+
+		mgr->Create(
+			header.c_str(),
+			body.c_str(),
+			cb,
+			RE::WARNING_TYPES::kInGameMessage,
+			btnYes.c_str(),
+			"Skip - Start Playing",
+			nullptr,
+			nullptr,
+			true);
+	}
+
+	void RacePicker::StageSpouseForLooksMenu()
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		std::uint32_t spouseID = 0;
+		bool hasLooksSpot = false;
+		RE::NiPoint3 looksPos{};
+		float looksYaw = 0.0f;
+		bool hasCamPos = false;
+		RE::NiPoint3 looksCamPos{};
+		{
+			std::scoped_lock lk(_mutex);
+			spouseID = _spouseActorFormID;
+			hasLooksSpot = _hasPlayerLooksMenuSpot;
+			looksPos = _playerLooksMenuPos;
+			looksYaw = _playerLooksMenuYaw;
+			hasCamPos = _hasPlayerLooksMenuCamPos;
+			looksCamPos = _playerLooksMenuCamPos;
+		}
+
+		auto* spouse = (spouseID != 0) ? RE::TESForm::GetFormByID<RE::Actor>(spouseID) : nullptr;
+		if (!player || !spouse) {
+			F4SE::log::warn("Unable to stage spouse 0x{:08X} for LooksMenu; finishing MQ101 sequence", spouseID);
+			std::scoped_lock lk(_mutex);
+			_stage = Stage::kDoneForMQ101;
+			_spouseActorFormID = 0;
+			return;
+		}
+
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		const bool wasThirdPerson = (cam && cam->currentState)
+			? (cam->currentState->id == RE::CameraStates::k3rdPerson)
+			: false;
+
+		// Reuse the EXACT unobstructed bathroom subject spot & floating 3rd-person camera world
+		// position proven in the player's own LooksMenu #2.
+		// Using FreeCameraState (CameraStates::kFree) places the camera lens at that exact floating
+		// coordinate with ZERO Havok capsule collision (unlike standing the Player actor near the sink).
+		const RE::NiPoint3 spouseSpot = hasLooksSpot ? looksPos : player->data.location;
+		const float baseYaw = hasLooksSpot ? looksYaw : player->data.angle.z;
+
+		RE::NiPoint3 camSpot{};
+		bool usedCamPos = false;
+		if (hasCamPos) {
+			const float dist = std::hypot(looksCamPos.x - spouseSpot.x, looksCamPos.y - spouseSpot.y);
+			if (dist >= 25.0f && dist <= 160.0f) {
+				camSpot = looksCamPos;
+				usedCamPos = true;
+			}
+		}
+		if (!usedCamPos) {
+			constexpr float kFallbackDist = 62.0f;
+			constexpr float kEyeHeightOffset = 112.0f;
+			camSpot = RE::NiPoint3{
+				spouseSpot.x + std::sin(baseYaw) * kFallbackDist,
+				spouseSpot.y + std::cos(baseYaw) * kFallbackDist,
+				spouseSpot.z + kEyeHeightOffset
+			};
+		}
+
+		const float camYaw = Wrap2Pi(std::atan2(spouseSpot.x - camSpot.x, spouseSpot.y - camSpot.y));
+		const float spouseYaw = Wrap2Pi(camYaw + kPi);
+		const RE::NiPoint3 origSpousePos = spouse->data.location;
+
+		{
+			std::scoped_lock lk(_mutex);
+			_savedPlayerPosForSpouse = player->data.location;
+			_savedPlayerYawForSpouse = player->data.angle.z;
+			_savedSpousePos = origSpousePos;
+			_savedSpouseYaw = spouse->data.angle.z;
+			_wasThirdPersonBeforeSpouse = wasThirdPerson;
+			_spouseBaseSpot = spouseSpot;
+			_spouseBaseYaw = spouseYaw;
+			_spouseBaseCamPos = camSpot;
+			_spouseCamPos = camSpot;
+			_spouseCamYaw = camYaw;
+			_bodyEditActive = false;
+			_bodyCamBlend = 0.0f;
+			_spouseAiPaused = true;
+			_playerHiddenForSpouse = true;
+			_transitionInputLocked = false;
+			_spouseLooksMenuOpened = false;
+			_needsPostOpenSpouseSnap = false;
+			_stage = Stage::kWaitForSpouseLooksMenuClose;
+			_delayTimer = 5.0f;
+		}
+
+		// Park Player 90u behind Spouse (clear even when Spouse steps 38u back on Body tab,
+		// and away from origSpousePos) and cull Player 3D so Player can never collide or photobomb.
+		const RE::NiPoint3 playerParkSpot{
+			spouseSpot.x - std::sin(spouseYaw) * 90.0f,
+			spouseSpot.y - std::cos(spouseYaw) * 90.0f,
+			spouseSpot.z
+		};
+		player->SetPosition(playerParkSpot, true);
+		if (auto* p3d = player->Get3D(false)) {
+			p3d->SetAppCulled(true);
+		}
+
+		// Detach from any MQ101 furniture/AnimFlavor, stop movement, teleport cleanly onto
+		// spouseSpot, and restrain movement while snapping straight into a regular neutral stand
+		// with live animation graph & LooksMenu mouse-drag head tracking.
+		if (spouse->currentProcess && spouse->currentProcess->GetOccupiedFurniture()) {
+			spouse->InitiateGetUpPackage();  // Actor vtable slot 0x0F9 (ExitFurniture)
+		}
+		if (auto* activeFlavor = FindActiveAnimFlavorKeyword(spouse)) {
+			{
+				std::scoped_lock lk(_mutex);
+				_savedSpouseAnimFlavor = activeFlavor;
+			}
+			ChangeAnimFlavorNative(spouse, nullptr);
+		}
+		StopActorMovingNative(spouse, 1.0f);
+		spouse->NotifyAnimationGraphImpl("IdleStopInstant");
+		spouse->SetPosition(spouseSpot, true);
+		spouse->SetAngleOnReference(RE::NiPoint3{ 0.0f, 0.0f, spouseYaw });
+		SetActorRestrainedNative(spouse, true);
+
+		if (_selectedSpouseRace) {
+			VerifyNpcHeadPartsForRace(spouse, _selectedSpouseRace, "pre-SpouseLooksMenu");
+		}
+
+		// Zero FreeCamera translation & rotation speeds while Spouse LooksMenu is open so
+		// FreeCameraState::UpdateMovement() introduces zero 1-frame jitter on mouse drag / WASD.
+		auto* ts = FindIniSetting("fFreeCameraTranslationSpeed:Camera"sv);
+		auto* rs = FindIniSetting("fFreeCameraRotationSpeed:Camera"sv);
+		if (ts && rs) {
+			std::scoped_lock lk(_mutex);
+			if (!_hasSavedFreeCamSpeeds) {
+				_savedFreeCamTransSpeed = ts->GetFloat();
+				_savedFreeCamRotSpeed = rs->GetFloat();
+				_hasSavedFreeCamSpeeds = true;
+			}
+			ts->SetFloat(0.0f);
+			rs->SetFloat(0.0f);
+		}
+
+		// Switch PlayerCamera to collision-free FreeCameraState right at the proven LooksMenu #2 lens spot.
+		// IMPORTANT: PlayerCharacter::Update pauses while in CameraStates::kFree, so open LooksMenu
+		// immediately right here instead of waiting on a PlayerCharacter::Update delay timer!
+		if (cam) {
+			if (auto freeState = cam->GetState(RE::CameraStates::kFree)) {
+				cam->SetState(freeState.get());
+				PinSpouseFreeCamera();
+				cam->Update();
+			}
+		}
+
+		F4SE::log::info(
+			"Staged spouse 0x{:08X} for LooksMenu (freeCam, reusedCamPos={}): spouseOrig=({:.1f},{:.1f},{:.1f}) -> spouse=({:.1f},{:.1f},{:.1f}) yaw={:.2f} | cam=({:.1f},{:.1f},{:.1f}) yaw={:.2f}; opening LooksMenu",
+			spouseID, usedCamPos,
+			origSpousePos.x, origSpousePos.y, origSpousePos.z,
+			spouseSpot.x, spouseSpot.y, spouseSpot.z, spouseYaw,
+			camSpot.x, camSpot.y, camSpot.z, camYaw);
+
+		ShowLooksMenuNative(spouse, 1u);
+	}
+
+	void RacePicker::PinSpouseFreeCamera()
+	{
+		RE::NiPoint3 camPos{};
+		float camYaw = 0.0f;
+		{
+			std::scoped_lock lk(_mutex);
+			camPos = _spouseCamPos;
+			camYaw = _spouseCamYaw;
+		}
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		if (!cam || !cam->currentState || cam->currentState->id != RE::CameraStates::kFree) {
+			return;
+		}
+		auto* fc = static_cast<FreeCameraStateLayout*>(cam->currentState.get());
+		fc->translation = camPos;
+		fc->pitch = 0.0f;
+		fc->yaw = camYaw;
+		fc->upDown = RE::NiPoint2{ 0.0f, 0.0f };
+		fc->leftThumbstick = RE::NiPoint2{ 0.0f, 0.0f };
+		fc->rightThumbstick = RE::NiPoint2{ 0.0f, 0.0f };
+		fc->worldZDirection = 0;
+		fc->runInput = false;
+	}
+
+	void RacePicker::ApplySpouseBodyEditView(bool a_entering)
+	{
+		std::uint32_t spouseID = 0;
+		RE::NiPoint3 baseSpot{};
+		float baseYaw = 0.0f;
+		RE::NiPoint3 baseCam{};
+		{
+			std::scoped_lock lk(_mutex);
+			if (_stage != Stage::kWaitForSpouseLooksMenuClose) {
+				return;
+			}
+			spouseID = _spouseActorFormID;
+			baseSpot = _spouseBaseSpot;
+			baseYaw = _spouseBaseYaw;
+			baseCam = _spouseBaseCamPos;
+		}
+
+		auto* spouse = (spouseID != 0) ? RE::TESForm::GetFormByID<RE::Actor>(spouseID) : nullptr;
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		if (!spouse || !cam) {
+			return;
+		}
+
+		RE::NiPoint3 targetSpousePos = baseSpot;
+		float targetSpouseYaw = baseYaw;
+		RE::NiPoint3 targetCamPos = baseCam;
+		if (a_entering) {
+			// Step spouse 38u back toward the open hallway doorway (103u total sightline),
+			// angle slightly 3/4 (~15 deg), and lower camera Z by 24u to frame head-to-feet cleanly.
+			constexpr float kBodyStepBack = 38.0f;
+			targetSpousePos = RE::NiPoint3{
+				baseSpot.x - std::sin(baseYaw) * kBodyStepBack,
+				baseSpot.y - std::cos(baseYaw) * kBodyStepBack,
+				baseSpot.z
+			};
+			targetSpouseYaw = Wrap2Pi(baseYaw - 0.26f);
+			targetCamPos = RE::NiPoint3{ baseCam.x, baseCam.y, baseCam.z - 24.0f };
+		}
+		const float targetCamYaw = Wrap2Pi(std::atan2(targetSpousePos.x - targetCamPos.x, targetSpousePos.y - targetCamPos.y));
+
+		spouse->SetPosition(targetSpousePos, true);
+		spouse->SetAngleOnReference(RE::NiPoint3{ 0.0f, 0.0f, targetSpouseYaw });
+		StopActorMovingNative(spouse, 1.0f);
+		spouse->SetGraphVariableFloat("Speed", 0.0f);
+		spouse->SetGraphVariableFloat("SpeedSampled", 0.0f);
+		InitializeToIdleAnimationNative(spouse, true);
+
+		{
+			std::scoped_lock lk(_mutex);
+			_spouseCamPos = targetCamPos;
+			_spouseCamYaw = targetCamYaw;
+		}
+		PinSpouseFreeCamera();
+		cam->Update();
+	}
+
+	void RacePicker::EnforceSpouseLooksMenuView()
+	{
+		bool releaseLock = false;
+		std::uint32_t spouseID = 0;
+		{
+			std::scoped_lock lk(_mutex);
+			releaseLock = _transitionInputLocked;
+			_transitionInputLocked = false;
+			spouseID = _spouseActorFormID;
+		}
+		if (releaseLock) {
+			if (auto* pc = RE::PlayerControls::GetSingleton()) {
+				pc->blockPlayerInput = false;
+			}
+		}
+
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		auto* spouse = (spouseID != 0) ? RE::TESForm::GetFormByID<RE::Actor>(spouseID) : nullptr;
+		if (spouse) {
+			RE::NiPoint3 baseSpot{};
+			float baseYaw = 0.0f;
+			{
+				std::scoped_lock lk(_mutex);
+				baseSpot = _spouseBaseSpot;
+				baseYaw = _spouseBaseYaw;
+			}
+			// Re-plant spouse squarely on baseSpot and snap into a clean regular standing idle
+			spouse->SetPosition(baseSpot, true);
+			spouse->SetAngleOnReference(RE::NiPoint3{ 0.0f, 0.0f, baseYaw });
+			StopActorMovingNative(spouse, 1.0f);
+			spouse->SetGraphVariableFloat("Speed", 0.0f);
+			spouse->SetGraphVariableFloat("SpeedSampled", 0.0f);
+			spouse->NotifyAnimationGraphImpl("IdleStopInstant");
+			InitializeToIdleAnimationNative(spouse, true);
+		}
+		if (cam) {
+			if (!cam->currentState || cam->currentState->id != RE::CameraStates::kFree) {
+				if (auto freeState = cam->GetState(RE::CameraStates::kFree)) {
+					cam->SetState(freeState.get());
+				}
+			}
+			PinSpouseFreeCamera();
+			const auto stateId = cam->currentState ? static_cast<std::uint32_t>(cam->currentState->id.underlying()) : 999u;
+			const RE::NiPoint3 camW = cam->cameraRoot ? cam->cameraRoot->world.translate : RE::NiPoint3{};
+			const RE::NiPoint3 sPos = spouse ? spouse->data.location : RE::NiPoint3{};
+			const float dist2D = std::hypot(sPos.x - camW.x, sPos.y - camW.y);
+			F4SE::log::info(
+				"Post-Spouse-LooksMenu-open check (stateId={}, dist2D={:.1f}u, camW=({:.1f},{:.1f},{:.1f}), spousePos=({:.1f},{:.1f},{:.1f}), camYaw={:.2f}, sYaw={:.2f})",
+				stateId, dist2D,
+				camW.x, camW.y, camW.z,
+				sPos.x, sPos.y, sPos.z,
+				_spouseCamYaw,
+				spouse ? spouse->data.angle.z : 0.0f);
+		}
+	}
+
+	void RacePicker::RestoreAfterSpouseLooksMenu()
+	{
+		std::uint32_t spouseID = 0;
+		bool resumeSpouseAI = false;
+		bool unhidePlayer = false;
+		bool restoreThirdPerson = false;
+		RE::NiPoint3 savedSpousePos{};
+		float savedSpouseYaw = 0.0f;
+		RE::NiPoint3 savedPlayerPos{};
+		float savedPlayerYaw = 0.0f;
+		RE::BGSKeyword* savedFlavor = nullptr;
+		{
+			std::scoped_lock lk(_mutex);
+			spouseID = _spouseActorFormID;
+			resumeSpouseAI = _spouseAiPaused;
+			unhidePlayer = _playerHiddenForSpouse;
+			restoreThirdPerson = _wasThirdPersonBeforeSpouse;
+			savedSpousePos = _savedSpousePos;
+			savedSpouseYaw = _savedSpouseYaw;
+			savedPlayerPos = _savedPlayerPosForSpouse;
+			savedPlayerYaw = _savedPlayerYawForSpouse;
+			savedFlavor = _savedSpouseAnimFlavor;
+
+			_spouseActorFormID = 0;
+			_spouseAiPaused = false;
+			_playerHiddenForSpouse = false;
+			_spouseLooksMenuOpened = false;
+			_needsPostOpenSpouseSnap = false;
+			_transitionInputLocked = false;
+			_savedSpouseAnimFlavor = nullptr;
+		}
+
+		// Restore Spouse back to savedSpousePos FIRST (vacating spouseSpot), then move Player back
+		if (auto* spouse = (spouseID != 0) ? RE::TESForm::GetFormByID<RE::Actor>(spouseID) : nullptr) {
+			if (savedFlavor) {
+				ChangeAnimFlavorNative(spouse, savedFlavor);
+			}
+			if (resumeSpouseAI) {
+				SetActorRestrainedNative(spouse, false);
+			}
+			spouse->SetPosition(savedSpousePos, true);
+			spouse->SetAngleOnReference(RE::NiPoint3{ 0.0f, 0.0f, savedSpouseYaw });
+		}
+
+		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+			player->SetPosition(savedPlayerPos, true);
+			player->SetAngleOnReference(RE::NiPoint3{ 0.0f, 0.0f, savedPlayerYaw });
+			if (unhidePlayer) {
+				if (auto* p3d = player->Get3D(false)) {
+					p3d->SetAppCulled(false);
+				}
+			}
+			if (player->byCharGenFlag != 0) {
+				player->byCharGenFlag = 0;
+			}
+		}
+
+		RestoreShoulderOffsetAfterLooksMenu();
+
+		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+			cam->heading = savedPlayerYaw;
+			if (restoreThirdPerson) {
+				if (auto tp = cam->GetState<RE::ThirdPersonState>()) {
+					tp->animatorMode = false;
+					tp->freeRotationEnabled = false;
+					tp->SetFreeRotationMode(false, true);
+					tp->freeRotation = RE::NiPoint2{ 0.0f, 0.0f };
+					tp->targetZoomOffset = 0.0f;
+					tp->currentZoomOffset = 0.0f;
+					cam->SetState(tp.get());
+				}
+			} else if (auto fp = cam->GetState(RE::CameraStates::kFirstPerson)) {
+				cam->SetState(fp.get());
+			}
+		}
+
+		if (auto* pc = RE::PlayerControls::GetSingleton()) {
+			pc->blockPlayerInput = false;
+		}
+		if (auto* cm = RE::ControlMap::GetSingleton()) {
+			cm->SetIgnoreKeyboardMouse(false);
+		}
+		RE::Console::ExecuteCommand("EnablePlayerControls");
+
+		F4SE::log::info(
+			"Restored spouse 0x{:08X} (aiResumed={}) and player after Spouse LooksMenu",
+			spouseID, resumeSpouseAI);
 	}
 }

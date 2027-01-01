@@ -17,6 +17,7 @@ namespace AnthroCore
 		bool enableMirrorSpeciesPicker{ true };
 		// Strictly OPT-IN per-race body build & height offsets (disabled by default)
 		bool enableRaceHeightScaling{ false };
+		bool overrideBakedRaceHeights{ false };
 		bool enableRaceBodyOffsets{ false };
 		float bodyOffsetScale{ 1.0f };
 		float tailSwayAmplitudeDeg{ 3.5f };

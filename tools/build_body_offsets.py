@@ -167,6 +167,7 @@ def generate_bodygen_files(
     preset_dir: str = "",
     scale: float = 1.0,
     variance: float = 0.06,
+    skip_existing_bodygen: bool = True,
 ) -> dict:
     resolver = VirtualAssetResolver(asset_roots)
     by_plugin: Dict[str, Dict[str, set]] = {}
@@ -178,8 +179,20 @@ def generate_bodygen_files(
 
     written: List[str] = []
     assignments: List[dict] = []
+    skipped_plugins: List[str] = []
 
     for plugin_name, race_map in sorted(by_plugin.items()):
+        if skip_existing_bodygen:
+            existing_rel = os.path.join("F4SE", "Plugins", "F4EE", "BodyGen", plugin_name, "morphs.ini")
+            has_existing = any(
+                os.path.isfile(os.path.join(r, existing_rel))
+                for r in asset_roots
+                if os.path.abspath(r) != os.path.abspath(out_dir)
+            )
+            if has_existing:
+                skipped_plugins.append(plugin_name)
+                continue
+
         plugin_dir = os.path.join(out_dir, "F4SE", "Plugins", "F4EE", "BodyGen", plugin_name)
         templates_lines: List[str] = [
             f"# AnthroCore Opt-In BodyGen Templates for {plugin_name}",
@@ -233,7 +246,7 @@ def generate_bodygen_files(
             open(mp, "w", encoding="utf-8", newline="\r\n").write("\n".join(morphs_lines) + "\n")
             written.extend([tp, mp])
 
-    return {"files_written": written, "assignments": assignments}
+    return {"files_written": written, "assignments": assignments, "skipped_plugins": skipped_plugins}
 
 
 def main():
@@ -244,6 +257,7 @@ def main():
     ap.add_argument("--preset-dir", default="", help="Optional folder of BodySlide <RaceEDID>.xml presets")
     ap.add_argument("--scale", type=float, default=1.0, help="Global strength multiplier (default 1.0)")
     ap.add_argument("--variance", type=float, default=0.06, help="Per-NPC organic range +-delta (0 for exact)")
+    ap.add_argument("--force-overwrite-bodygen", action="store_true", help="Generate even if a race mod already ships its own F4EE/BodyGen/<plugin>/morphs.ini")
     ap.add_argument("--out-dir", required=True, help="Output folder (will contain F4SE/Plugins/F4EE/BodyGen/...)")
     args = ap.parse_args()
 
@@ -258,8 +272,11 @@ def main():
     res = generate_bodygen_files(
         args.race_esp, roots, args.out_dir,
         preset_dir=args.preset_dir, scale=args.scale, variance=args.variance,
+        skip_existing_bodygen=not args.force_overwrite_bodygen,
     )
     print(f"Generated {len(res['files_written'])} LooksMenu BodyGen INI file(s) for {len(res['assignments'])} race(s):")
+    for sp in res["skipped_plugins"]:
+        print(f"  [SKIPPED] {sp} (already ships its own F4EE/BodyGen/{sp}/morphs.ini)")
     for a in res["assignments"]:
         print(f"  [{a['plugin']:22s}] {a['race']:24s} -> {a['archetype']:10s} ({a['source']})")
 

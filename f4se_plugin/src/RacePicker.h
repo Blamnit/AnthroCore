@@ -4,6 +4,31 @@
 
 namespace AnthroCore
 {
+	// Native Fallout 4 LooksMenuEvent (fires when entering/exiting the Body tab in LooksMenu)
+	struct LooksMenuEvent
+	{
+		enum class EventType : std::int32_t
+		{
+			kStartBodyEdit = 10,
+			kEndBodyEdit = 11,
+		};
+
+		EventType type;
+	};
+
+	// Native Fallout 4 LooksMenuEventHelper singleton (1.10.163.0 RVA 0x5A675A0 -> REL::ID(388003))
+	class LooksMenuEventHelper :
+		public RE::BSTSingletonSDM<LooksMenuEventHelper>,
+		public RE::BSTEventSource<LooksMenuEvent>
+	{
+	public:
+		[[nodiscard]] static LooksMenuEventHelper* GetSingleton()
+		{
+			REL::Relocation<LooksMenuEventHelper**> singleton{ REL::ID(388003) };
+			return singleton.address() ? *singleton : nullptr;
+		}
+	};
+
 	// Manages the MQ101 post-mirror Nate/Nora species picker and safe in-game race switching:
 	//   1) When MQ101's initial bathroom mirror ("LooksMenu") opens, displays a blocking modal
 	//      heads-up explaining that appearing Human right now is intentional and to ONLY pick
@@ -11,10 +36,12 @@ namespace AnthroCore
 	//   2) Immediately after Mirror #1 closes (once MQ101 finishes locking voice/ActiveSpouse
 	//      and tears down TrackMirrorGenderSwitch), prompts for Player species and Spouse
 	//      species via native scrollable MessageMenuManager dialogs.
-	//   3) Swaps both actors safely (native setrace + in-place headpart alignment + Reset3D),
-	//      then reopens clean non-MQ101 LooksMenu (`slm 14 1`, which has no Change Sex button).
+	//   3) Swaps both actors safely (native Actor::SwitchRace + headpart alignment + Reset3D),
+	//      then reopens clean post-mirror LooksMenu (`slm 14 1`, no Change Sex) with smooth
+	//      Body-tab camera swing and an optional post-player Spouse customization flow.
 	class RacePicker :
-		public RE::BSTEventSink<RE::MenuOpenCloseEvent>
+		public RE::BSTEventSink<RE::MenuOpenCloseEvent>,
+		public RE::BSTEventSink<LooksMenuEvent>
 	{
 	public:
 		static RacePicker& GetSingleton()
@@ -43,6 +70,11 @@ namespace AnthroCore
 			const RE::MenuOpenCloseEvent& a_event,
 			RE::BSTEventSource<RE::MenuOpenCloseEvent>* a_source) override;
 
+		// RE::BSTEventSink<LooksMenuEvent>
+		RE::BSEventNotifyControl ProcessEvent(
+			const LooksMenuEvent& a_event,
+			RE::BSTEventSource<LooksMenuEvent>* a_source) override;
+
 	private:
 		enum class Stage : std::uint8_t
 		{
@@ -54,6 +86,10 @@ namespace AnthroCore
 			kWaitForCameraSettleThenReopenLooksMenu,
 			kWaitForReopenedLooksMenuClose,
 			kRestoreAfterReopenedLooksMenu,
+			kOfferSpouseCustomize,
+			kWaitForSpouseStageThenOpenLooksMenu,
+			kWaitForSpouseLooksMenuClose,
+			kRestoreAfterSpouseLooksMenu,
 			kDoneForMQ101,
 		};
 
@@ -66,7 +102,14 @@ namespace AnthroCore
 		void ApplyChosenSpecies();
 		void ReframePlayerAndCameraForLooksMenu();
 		void EnforceFrontCameraInLooksMenu();
+		void UpdatePlayerBodyCameraSwing(float a_delta);
 		void RestorePlayerControlsAndCamera();
+		void ShowSpouseCustomizePrompt();
+		void StageSpouseForLooksMenu();
+		void PinSpouseFreeCamera();
+		void ApplySpouseBodyEditView(bool a_entering);
+		void EnforceSpouseLooksMenuView();
+		void RestoreAfterSpouseLooksMenu();
 		void CenterShoulderOffsetForLooksMenu();
 		void RestoreShoulderOffsetAfterLooksMenu();
 		void TickRaceIntegrityWatchdog(float a_delta);
@@ -76,6 +119,9 @@ namespace AnthroCore
 		std::mutex _mutex;
 		Stage _stage{ Stage::kIdle };
 		bool _sinkInstalled{ false };
+		bool _looksEventSinkInstalled{ false };
+		bool _bodyEditActive{ false };
+		float _bodyCamBlend{ 0.0f };
 		bool _headsUpShownThisSession{ false };
 		bool _userSkippedMQ101{ false };
 		bool _pickerDisabledForLaunch{ false };
@@ -84,12 +130,22 @@ namespace AnthroCore
 		bool _reopenLooksMenuAfterSwap{ false };
 		bool _reopenedLooksMenuOpened{ false };
 		bool _needsPostOpenCameraSnap{ false };
+		bool _spouseLooksMenuOpened{ false };
+		bool _needsPostOpenSpouseSnap{ false };
+		bool _spouseAiPaused{ false };
+		bool _playerHiddenForSpouse{ false };
+		bool _wasThirdPersonBeforeSpouse{ false };
 		bool _transitionInputLocked{ false };
 		bool _hasSavedOverShoulderX{ false };
 		bool _hasSavedCamNodeAnims{ false };
 		bool _savedCamNodeAnims{ true };
+		bool _hasSavedFreeCamSpeeds{ false };
 		bool _hasMirrorCloseAnchor{ false };
+		bool _hasPlayerLooksMenuSpot{ false };
+		bool _hasPlayerLooksMenuCamPos{ false };
 		float _savedOverShoulderX{ 0.0f };
+		float _savedFreeCamTransSpeed{ 10.0f };
+		float _savedFreeCamRotSpeed{ 3.0f };
 		float _delayTimer{ 0.0f };
 		float _mirrorExitElapsed{ 0.0f };
 		float _mirrorPostClearTimer{ 0.0f };
@@ -98,6 +154,20 @@ namespace AnthroCore
 		std::uint8_t _watchdogRetries{ 0 };
 		RE::NiPoint3 _mirrorClosePos{};
 		float _mirrorCloseYaw{ 0.0f };
+		RE::NiPoint3 _playerLooksMenuPos{};
+		float _playerLooksMenuYaw{ 0.0f };
+		RE::NiPoint3 _playerLooksMenuCamPos{};
+		std::uint32_t _spouseActorFormID{ 0 };
+		RE::NiPoint3 _savedSpousePos{};
+		float _savedSpouseYaw{ 0.0f };
+		RE::NiPoint3 _savedPlayerPosForSpouse{};
+		float _savedPlayerYawForSpouse{ 0.0f };
+		RE::NiPoint3 _spouseBaseSpot{};
+		float _spouseBaseYaw{ 0.0f };
+		RE::NiPoint3 _spouseBaseCamPos{};
+		RE::NiPoint3 _spouseCamPos{};
+		float _spouseCamYaw{ 0.0f };
+		RE::BGSKeyword* _savedSpouseAnimFlavor{ nullptr };
 
 		struct BaseNpcSnapshot
 		{

@@ -142,6 +142,7 @@ namespace AnthroCore
 			else if (key == "dumpdiscoveredjson") _config.dumpDiscoveredJson = asBool;
 			else if (key == "enablemirrorspeciespicker") _config.enableMirrorSpeciesPicker = asBool;
 			else if (key == "enableraceheightscaling") _config.enableRaceHeightScaling = asBool;
+			else if (key == "overridebakedraceheights") _config.overrideBakedRaceHeights = asBool;
 			else if (key == "enableracebodyoffsets") _config.enableRaceBodyOffsets = asBool;
 			else if (key == "bodyoffsetscale") {
 				try {
@@ -156,9 +157,9 @@ namespace AnthroCore
 			}
 		}
 		F4SE::log::info(
-			"Loaded optional AnthroCore.ini (tailPA={}, tailGib={}, mirrorPicker={}, heightScale={}, bodyOffsets={}, scale={:.2f})",
+			"Loaded optional AnthroCore.ini (tailPA={}, tailGib={}, mirrorPicker={}, heightScale={}, overrideBakedHeight={}, bodyOffsets={}, scale={:.2f})",
 			_config.enableTailPowerArmorHide, _config.enableTailGibHide, _config.enableMirrorSpeciesPicker,
-			_config.enableRaceHeightScaling, _config.enableRaceBodyOffsets, _config.bodyOffsetScale);
+			_config.enableRaceHeightScaling, _config.overrideBakedRaceHeights, _config.enableRaceBodyOffsets, _config.bodyOffsetScale);
 	}
 
 	void RaceRegistry::DiscoverAndPatchAll()
@@ -218,13 +219,30 @@ namespace AnthroCore
 				fullName ? fullName : "",
 				_config.bodyOffsetScale);
 
-			// Strictly opt-in: only mutate TESRace height when EnableRaceHeightScaling = true (or explicit XML preset height)
+			// Strictly opt-in: only mutate TESRace height when EnableRaceHeightScaling = true.
+			// Respect author-baked custom heights (non-1.0 ESP height) unless OverrideBakedRaceHeights = true
+			// or the user dropped an explicit per-race XML preset.
 			if (_config.enableRaceHeightScaling && std::fabs(rec->buildProfile.heightScale - 1.0f) > 1e-3f) {
-				race->data.height[0] *= rec->buildProfile.heightScale;
-				race->data.height[1] *= rec->buildProfile.heightScale;
-				F4SE::log::info(
-					"  Applied opt-in height scale {:.2f}x ({}/{}) to {}",
-					rec->buildProfile.heightScale, rec->buildProfile.archetype, rec->buildProfile.source, rec->edid);
+				const bool forceOverride = _config.overrideBakedRaceHeights || (rec->buildProfile.source == "xml_preset");
+				bool appliedAny = false;
+				for (int s = 0; s < 2; ++s) {
+					const bool isVanillaHeight = std::fabs(race->data.height[s] - 1.0f) <= 0.01f;
+					if (forceOverride || isVanillaHeight) {
+						race->data.height[s] = rec->buildProfile.heightScale;
+						appliedAny = true;
+					}
+				}
+				if (appliedAny) {
+					F4SE::log::info(
+						"  Applied opt-in height {:.2f} ({}/{}{}) to {} (M={:.2f}, F={:.2f})",
+						rec->buildProfile.heightScale, rec->buildProfile.archetype, rec->buildProfile.source,
+						_config.overrideBakedRaceHeights ? ", overrideBaked=true" : "",
+						rec->edid, race->data.height[0], race->data.height[1]);
+				} else {
+					F4SE::log::info(
+						"  Skipped archetype height scale for {} (author ESP sets M={:.2f}, F={:.2f}; set OverrideBakedRaceHeights=true to override)",
+						rec->edid, race->data.height[0], race->data.height[1]);
+				}
 			}
 
 			if (customF) {
