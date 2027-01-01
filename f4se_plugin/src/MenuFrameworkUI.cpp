@@ -61,6 +61,252 @@ namespace AnthroCore
 		FrameworkAPI g_api{};
 		std::string g_statusBanner;
 
+		struct CompatFinding
+		{
+			bool highSeverity{ true }; // true = confirmed missing from Race[]/FormList; false = direct HumanRace property warning
+			std::string plugin;
+			std::string source;
+			std::string detail;
+		};
+
+		std::vector<CompatFinding> g_compatFindings;
+		bool g_compatScanned{ false };
+		bool g_compatScannedScripts{ false };
+		std::string g_compatBanner;
+
+		bool IsBethesdaBasePlugin(std::string_view a_plugin)
+		{
+			std::string low;
+			low.reserve(a_plugin.size());
+			for (unsigned char c : a_plugin) {
+				low.push_back(static_cast<char>(std::tolower(c)));
+			}
+			return low == "fallout4.esm" ||
+				   low == "dlcrobot.esm" ||
+				   low == "dlcworkshop01.esm" ||
+				   low == "dlccoast.esm" ||
+				   low == "dlcworkshop02.esm" ||
+				   low == "dlcworkshop03.esm" ||
+				   low == "dlcnukaworld.esm";
+		}
+
+		void RunCompatibilityAudit(bool a_scanScripts)
+		{
+			g_compatFindings.clear();
+			g_compatScanned = true;
+			g_compatScannedScripts = a_scanScripts;
+			g_compatBanner.clear();
+
+			const auto& reg = RaceRegistry::GetSingleton();
+			const RE::TESRace* humanRace = reg.GetHumanRace();
+			const std::size_t totalCustom = reg.GetRaceCount();
+			if (!humanRace || totalCustom == 0) {
+				return;
+			}
+
+			auto* dh = RE::TESDataHandler::GetSingleton();
+			if (!dh) {
+				return;
+			}
+
+			// 1. Scan non-Bethesda BGSListForm (FormList) race allowlists containing HumanRace
+			for (const auto* flst : dh->GetFormArray<RE::BGSListForm>()) {
+				if (!flst || flst->arrayOfForms.empty()) {
+					continue;
+				}
+				const auto* file = flst->GetFile(0);
+				if (!file || !file->filename[0] || IsBethesdaBasePlugin(file->filename)) {
+					continue;
+				}
+
+				bool hasHuman = false;
+				std::size_t raceCount = 0;
+				std::unordered_set<std::uint32_t> coveredCustom;
+				for (const auto* form : flst->arrayOfForms) {
+					if (!form || form->GetFormType() != RE::ENUM_FORM_ID::kRACE) {
+						continue;
+					}
+					++raceCount;
+					const auto* r = static_cast<const RE::TESRace*>(form);
+					if (r == humanRace) {
+						hasHuman = true;
+					} else if (reg.FindRace(r) != nullptr) {
+						coveredCustom.insert(r->formID);
+					}
+				}
+
+				// Only flag FormLists that are predominantly race lists containing HumanRace
+				if (hasHuman && raceCount * 2 >= flst->arrayOfForms.size() && coveredCustom.size() < totalCustom) {
+					const char* edid = flst->GetFormEditorID();
+					std::string src = (edid && edid[0])
+						? fmt::format("FormList: {}", edid)
+						: fmt::format("FormList: 0x{:08X}", flst->formID);
+					const std::size_t missing = totalCustom - coveredCustom.size();
+					g_compatFindings.push_back({
+						true,
+						file->filename,
+						std::move(src),
+						fmt::format("Contains HumanRace, missing {}/{} anthro races", missing, totalCustom)
+					});
+				}
+			}
+
+			// 2. Scan live bound Papyrus Quest scripts for hardcoded Race[] / HumanRace properties
+			if (a_scanScripts) {
+				auto* gameVM = RE::GameVM::GetSingleton();
+				auto vm = gameVM ? gameVM->GetVM() : nullptr;
+				auto* ivm = vm ? static_cast<RE::BSScript::Internal::VirtualMachine*>(vm.get()) : nullptr;
+				if (ivm) {
+					auto& policy = ivm->GetObjectHandlePolicy();
+					const auto emptyHandle = policy.EmptyHandle();
+					const auto questTypeID = static_cast<std::uint32_t>(RE::ENUM_FORM_ID::kQUST);
+					const auto raceTypeID = static_cast<std::uint32_t>(RE::ENUM_FORM_ID::kRACE);
+
+					// Snapshot bound Quest script objects while briefly holding attachedScriptsLock
+					struct QuestScriptRef
+					{
+						std::string pluginName;
+						RE::BSTSmartPointer<RE::BSScript::Object> obj;
+					};
+					std::vector<QuestScriptRef> questScripts;
+					{
+						RE::BSAutoLock lk(ivm->attachedScriptsLock);
+						for (const auto* quest : dh->GetFormArray<RE::TESQuest>()) {
+							if (!quest) {
+								continue;
+							}
+							const auto* file = quest->GetFile(0);
+							if (!file || !file->filename[0] || IsBethesdaBasePlugin(file->filename)) {
+								continue;
+							}
+							const std::size_t handle = policy.GetHandleForObject(questTypeID, quest);
+							if (handle == emptyHandle) {
+								continue;
+							}
+							auto it = ivm->attachedScripts.find(handle);
+							if (it == ivm->attachedScripts.end()) {
+								continue;
+							}
+							for (const auto& attached : it->second) {
+								if (auto* rawObj = attached.get(); rawObj && rawObj->IsValid()) {
+									questScripts.push_back({ file->filename, RE::BSTSmartPointer<RE::BSScript::Object>(rawObj) });
+								}
+							}
+						}
+					}
+
+					std::unordered_set<std::string> seenKeys;
+					for (const auto& qs : questScripts) {
+						const auto* a_obj = qs.obj.get();
+						if (!a_obj || !a_obj->IsValid()) {
+							continue;
+						}
+						const auto* ti = a_obj->GetTypeInfo();
+						if (!ti || !ti->IsLinked()) {
+							continue;
+						}
+						const char* scriptName = ti->GetName();
+						if (!scriptName || !scriptName[0]) {
+							continue;
+						}
+
+						const auto* props = ti->GetPropertyIter();
+						const std::uint32_t propCount = ti->GetNumProperties();
+						if (!props || propCount == 0) {
+							continue;
+						}
+
+						for (std::uint32_t i = 0; i < propCount; ++i) {
+							const auto& propName = props[i].name;
+							if (propName.empty()) {
+								continue;
+							}
+							const RE::BSScript::Variable* var = a_obj->GetProperty(propName);
+							if (!var) {
+								continue;
+							}
+
+							if (var->is<RE::BSScript::Array>()) {
+								auto arr = RE::BSScript::get<RE::BSScript::Array>(*var);
+								if (!arr || arr->empty()) {
+									continue;
+								}
+								bool hasHuman = false;
+								std::unordered_set<std::uint32_t> coveredCustom;
+								for (const auto& el : *arr) {
+									if (!el.is<RE::BSScript::Object>()) {
+										continue;
+									}
+									auto elObj = RE::BSScript::get<RE::BSScript::Object>(el);
+									if (!elObj || !elObj->IsValid()) {
+										continue;
+									}
+									const std::size_t elHandle = elObj->handle;
+									if (elHandle == emptyHandle || !policy.HandleIsType(raceTypeID, elHandle)) {
+										continue;
+									}
+									const auto* r = static_cast<const RE::TESRace*>(policy.GetObjectForHandle(raceTypeID, elHandle));
+									if (!r) {
+										continue;
+									}
+									if (r == humanRace) {
+										hasHuman = true;
+									} else if (reg.FindRace(r) != nullptr) {
+										coveredCustom.insert(r->formID);
+									}
+								}
+								if (hasHuman && coveredCustom.size() < totalCustom) {
+									std::string src = fmt::format("{}.{}", scriptName, propName.c_str());
+									std::string dedupKey = qs.pluginName + "|" + src;
+									if (seenKeys.insert(dedupKey).second) {
+										const std::size_t missing = totalCustom - coveredCustom.size();
+										g_compatFindings.push_back({
+											true,
+											qs.pluginName,
+											std::move(src),
+											fmt::format("Race[] has HumanRace, missing {}/{} anthro races", missing, totalCustom)
+										});
+									}
+								}
+							} else if (var->is<RE::BSScript::Object>()) {
+								auto elObj = RE::BSScript::get<RE::BSScript::Object>(*var);
+								if (!elObj || !elObj->IsValid()) {
+									continue;
+								}
+								const std::size_t elHandle = elObj->handle;
+								if (elHandle == emptyHandle || !policy.HandleIsType(raceTypeID, elHandle)) {
+									continue;
+								}
+								const auto* r = static_cast<const RE::TESRace*>(policy.GetObjectForHandle(raceTypeID, elHandle));
+								if (r == humanRace) {
+									std::string src = fmt::format("{}.{}", scriptName, propName.c_str());
+									std::string dedupKey = qs.pluginName + "|" + src;
+									if (seenKeys.insert(dedupKey).second) {
+										g_compatFindings.push_back({
+											false,
+											qs.pluginName,
+											std::move(src),
+											"Hardcoded HumanRace property (may fail GetRace() == HumanRace checks)"
+										});
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+
+			std::sort(g_compatFindings.begin(), g_compatFindings.end(), [](const CompatFinding& a, const CompatFinding& b) {
+				if (a.highSeverity != b.highSeverity) {
+					return a.highSeverity > b.highSeverity;
+				}
+				if (a.plugin != b.plugin) {
+					return a.plugin < b.plugin;
+				}
+				return a.source < b.source;
+			});
+		}
+
 		template <class T>
 		void BindExport(HMODULE a_mod, const char* a_name, T& a_out)
 		{
@@ -207,6 +453,25 @@ namespace AnthroCore
 			} else if (g_api.TextDisabled) {
 				g_api.TextDisabled("Linked refitted headgear: none (optional headgear pack not installed)");
 			}
+			{
+				std::string xmlTargets;
+				if (reg.IsNafXmlWritten()) xmlTargets += "NAF";
+				if (reg.IsAafXmlWritten()) {
+					if (!xmlTargets.empty()) xmlTargets += " + ";
+					xmlTargets += "AAF";
+				}
+				if (!xmlTargets.empty()) {
+					DrawText(fmt::format(
+						"NAF/AAF raceData XML: {} ({}) | Human keywords patched: {}",
+						xmlTargets,
+						reg.WasNafAafXmlUpdatedThisBoot() ? "updated this launch - reload NAF/restart once" : "up to date",
+						reg.GetPatchedHumanKeywordCount()));
+				} else {
+					DrawText(fmt::format(
+						"NAF/AAF raceData XML: not installed | Human keywords patched: {}",
+						reg.GetPatchedHumanKeywordCount()));
+				}
+			}
 
 			const bool inGame = IsInLiveGameplay();
 			RE::PlayerCharacter* player = inGame ? RE::PlayerCharacter::GetSingleton() : nullptr;
@@ -286,6 +551,12 @@ namespace AnthroCore
 
 				g_api.Checkbox("Write discovered_races.json at Startup", &cfg.dumpDiscoveredJson);
 				HelpTooltip("Writes a lightweight active-race manifest to Data/F4SE/Plugins/AnthroCore/discovered_races.json.");
+
+				g_api.Checkbox("Patch Missing ActorTypeHuman / ActorTypeNPC Keywords", &cfg.enableHumanKeywordPatch);
+				HelpTooltip("Injects ActorTypeHuman and ActorTypeNPC onto discovered races in memory if missing (takes effect on next launch).");
+
+				g_api.Checkbox("Auto-Generate NAF/AAF AnthroCore_raceData.xml", &cfg.generateNafAafRaceDataXml);
+				HelpTooltip("Automatically registers all active anthro races on the Human skeleton in Data/NAF/ and/or Data/AAF/.");
 			}
 
 			if (g_api.Spacing) g_api.Spacing();
@@ -377,6 +648,108 @@ namespace AnthroCore
 				}
 			}
 		}
+
+		void __stdcall RenderCompatibilityAuditPage()
+		{
+			if (!g_api.loaded) {
+				return;
+			}
+
+			const bool inGame = IsInLiveGameplay();
+			if (!g_compatScanned || (inGame && !g_compatScannedScripts)) {
+				RunCompatibilityAudit(inGame);
+			}
+
+			const auto& reg = RaceRegistry::GetSingleton();
+			if (g_api.SeparatorText) {
+				g_api.SeparatorText("NAF / AAF & Submod Compatibility Audit");
+			}
+
+			std::size_t highCount = 0;
+			std::size_t warnCount = 0;
+			for (const auto& f : g_compatFindings) {
+				if (f.highSeverity) ++highCount;
+				else ++warnCount;
+			}
+
+			DrawText(fmt::format(
+				"Scan scope: FormLists{} | Confirmed gaps: {} | Hardcoded HumanRace warnings: {}",
+				g_compatScannedScripts ? " + live Quest Papyrus scripts" : " (load a save to also scan live Quest scripts)",
+				highCount,
+				warnCount));
+
+			if (reg.WasNafAafXmlUpdatedThisBoot()) {
+				DrawText("Note: AnthroCore_raceData.xml was updated on this launch — restart once (or reload NAF) if newly added races aren't recognized yet.");
+			}
+
+			if (g_api.Spacing) g_api.Spacing();
+			if (g_api.Button && g_api.Button("Rescan Compatibility", ImVec2{ 0.0f, 0.0f })) {
+				RunCompatibilityAudit(inGame);
+				g_compatBanner = fmt::format("Rescanned: {} finding(s).", g_compatFindings.size());
+			}
+			HelpTooltip("Re-scans all non-vanilla FormLists and live bound Quest Papyrus scripts for missing anthro races.");
+
+			if (g_api.SameLine) g_api.SameLine(0.0f, 12.0f);
+
+			if (g_api.Button && g_api.Button("Dump Report to AnthroCore.log", ImVec2{ 0.0f, 0.0f })) {
+				F4SE::log::info("=== AnthroCore Compatibility Audit ({} findings: {} high, {} warn) ===",
+					g_compatFindings.size(), highCount, warnCount);
+				for (const auto& f : g_compatFindings) {
+					F4SE::log::info("  [{}] {} | {} | {}",
+						f.highSeverity ? "MISSING" : "WARN",
+						f.plugin,
+						f.source,
+						f.detail);
+				}
+				g_compatBanner = fmt::format("Dumped {} finding(s) to AnthroCore.log.", g_compatFindings.size());
+			}
+			HelpTooltip("Writes the full compatibility table below to My Games/Fallout4/F4SE/AnthroCore.log.");
+
+			if (!g_compatBanner.empty()) {
+				if (g_api.SameLine) g_api.SameLine(0.0f, 12.0f);
+				DrawText(g_compatBanner);
+			}
+
+			if (g_api.Spacing) g_api.Spacing();
+
+			if (g_compatFindings.empty()) {
+				if (g_api.TextDisabled) {
+					g_api.TextDisabled("No incompatible FormLists or Quest script Race[] arrays detected.");
+				}
+				return;
+			}
+
+			if (g_api.BeginTable && g_api.EndTable && g_api.TableSetupColumn &&
+				g_api.TableHeadersRow && g_api.TableNextRow && g_api.TableNextColumn) {
+				const int flags = kImGuiTableFlags_Resizable | kImGuiTableFlags_RowBg |
+								  kImGuiTableFlags_Borders | kImGuiTableFlags_ScrollY;
+				if (g_api.BeginTable("AnthroCoreCompatTable", 4, flags, ImVec2{ 0.0f, 0.0f }, 0.0f)) {
+					g_api.TableSetupColumn("Level", kImGuiTableColumnFlags_WidthFixed, 68.0f, 0u);
+					g_api.TableSetupColumn("Plugin", kImGuiTableColumnFlags_WidthStretch, 0.24f, 0u);
+					g_api.TableSetupColumn("FormList / Script.Property", kImGuiTableColumnFlags_WidthStretch, 0.32f, 0u);
+					g_api.TableSetupColumn("Details", kImGuiTableColumnFlags_WidthStretch, 0.44f, 0u);
+					g_api.TableHeadersRow();
+
+					for (const auto& f : g_compatFindings) {
+						g_api.TableNextRow(0, 0.0f);
+
+						g_api.TableNextColumn();
+						DrawText(f.highSeverity ? "MISSING" : "WARN");
+
+						g_api.TableNextColumn();
+						DrawText(f.plugin);
+
+						g_api.TableNextColumn();
+						DrawText(f.source);
+
+						g_api.TableNextColumn();
+						DrawText(f.detail);
+					}
+
+					g_api.EndTable();
+				}
+			}
+		}
 	}
 
 	void MenuFrameworkUI::TryRegister()
@@ -418,6 +791,7 @@ namespace AnthroCore
 		g_api.loaded = true;
 		g_api.AddSectionItem("AnthroCore/Settings & Tools", RenderSettingsPage);
 		g_api.AddSectionItem("AnthroCore/Discovered Races", RenderDiscoveredRacesPage);
-		F4SE::log::info("Registered optional F4SE Menu Framework pages (AnthroCore/Settings & Tools, AnthroCore/Discovered Races)");
+		g_api.AddSectionItem("AnthroCore/Compatibility Audit", RenderCompatibilityAuditPage);
+		F4SE::log::info("Registered optional F4SE Menu Framework pages (Settings & Tools, Discovered Races, Compatibility Audit)");
 	}
 }

@@ -13,6 +13,10 @@ namespace AnthroCore
 		// MQ101 post-mirror Nate/Nora species picker (shows blocking heads-up at Mirror #1,
 		// then prompts Player + Spouse species after Mirror #1 closes and reopens clean LooksMenu)
 		bool enableMirrorSpeciesPicker{ true };
+		// Ensure discovered adult custom races carry ActorTypeHuman / ActorTypeNPC keywords
+		bool enableHumanKeywordPatch{ true };
+		// Auto-generate Data/NAF/AnthroCore_raceData.xml (and Data/AAF/ if present) for NAF/AAF
+		bool generateNafAafRaceDataXml{ true };
 		// Strictly OPT-IN per-race body build & height offsets (disabled by default)
 		bool enableRaceHeightScaling{ false };
 		bool overrideBakedRaceHeights{ false };
@@ -60,6 +64,10 @@ namespace AnthroCore
 		[[nodiscard]] std::size_t GetRaceCount() const noexcept { return _races.size(); }
 		[[nodiscard]] std::size_t GetLinkedHeadgearArmaCount() const noexcept { return _linkedHeadgearArmas; }
 		[[nodiscard]] std::size_t GetLinkedHeadgearArmoCount() const noexcept { return _linkedHeadgearArmos; }
+		[[nodiscard]] std::size_t GetPatchedHumanKeywordCount() const noexcept { return _patchedHumanKeywords; }
+		[[nodiscard]] bool IsNafXmlWritten() const noexcept { return _nafXmlWritten; }
+		[[nodiscard]] bool IsAafXmlWritten() const noexcept { return _aafXmlWritten; }
+		[[nodiscard]] bool WasNafAafXmlUpdatedThisBoot() const noexcept { return _nafAafXmlUpdatedThisBoot; }
 		[[nodiscard]] RE::TESRace* GetHumanRace() const noexcept { return _humanRace; }
 
 	private:
@@ -67,6 +75,8 @@ namespace AnthroCore
 
 		void DumpDiscoveredJson() const;
 		void LinkRefittedHeadgearManifests();
+		void PatchHumanRaceKeywords();
+		void GenerateNafAafRaceDataXml();
 
 		CoreConfig _config;
 		RE::TESRace* _humanRace{ nullptr };
@@ -74,5 +84,9 @@ namespace AnthroCore
 		std::unordered_map<std::uint32_t, const DiscoveredRace*> _byFormID;
 		std::size_t _linkedHeadgearArmas{ 0 };
 		std::size_t _linkedHeadgearArmos{ 0 };
+		std::size_t _patchedHumanKeywords{ 0 };
+		bool _nafXmlWritten{ false };
+		bool _aafXmlWritten{ false };
+		bool _nafAafXmlUpdatedThisBoot{ false };
 	};
 }
