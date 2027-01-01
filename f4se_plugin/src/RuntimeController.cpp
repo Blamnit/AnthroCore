@@ -5,9 +5,9 @@ namespace AnthroCore
 	namespace
 	{
 		// FO4 Headgear biped slot indices (slotNum = 30 + idx):
-		//  0 = Slot 30 (HeadTop / Hair), 16 = Slot 46 (Headband),
+		//  0 = Slot 30 (HeadTop), 1 = Slot 31 (Hair / Full Hood), 16 = Slot 46 (Headband),
 		// 17 = Slot 47 (Eyes / Glasses), 18 = Slot 48 (Beard), 19 = Slot 49 (Mouth / Mask)
-		constexpr std::array<std::uint32_t, 5> kHeadgearSlotIndices = { 0u, 16u, 17u, 18u, 19u };
+		constexpr std::array<std::uint32_t, 6> kHeadgearSlotIndices = { 0u, 1u, 16u, 17u, 18u, 19u };
 
 		bool IsActorGibbedOrDisintegrated(const RE::Actor* a_actor) noexcept
 		{

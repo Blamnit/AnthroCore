@@ -1,6 +1,6 @@
 # AnthroCore — Race-Agnostic Fallout 4 Anthro Runtime & Toolset
 
-`AnthroCore` is an open-source, zero-config, race-agnostic F4SE plugin and offline geometry toolkit for **Fallout 4** (`1.10.163+`). It works automatically across **any** custom playable humanoid/anthro race mod without requiring per-race JSON definitions.
+`AnthroCore` is an open-source, zero-config, race-agnostic F4SE plugin and offline geometry toolkit for **Fallout 4 (`1.10.163` OG / Downgraded, F4SE 0.6.23 + Address Library)**. It works automatically across **any** custom playable humanoid/anthro race mod without requiring per-race JSON definitions.
 
 ---
 

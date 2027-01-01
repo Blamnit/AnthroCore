@@ -81,7 +81,7 @@ BETHESDA_GEAR_ESMS = (
 )
 
 # ARMA 4-byte FormID subrecords that must be remapped to the target plugin's MAST table
-ARMA_SINGLE_FID_TAGS = {b"MO2S", b"MO3S", b"NAM0", b"NAM1", b"SNDD", b"ONAM"}
+ARMA_SINGLE_FID_TAGS = {b"MO2S", b"MO3S", b"NAM0", b"NAM1", b"NAM2", b"NAM3", b"SNDD", b"ONAM"}
 
 
 def smoothstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
@@ -882,8 +882,40 @@ def write_esl_arma_shard(
     Writes one strictly ESL-flagged (0x0200, <= 2000 ARMAs) ARMA-only plugin with minimal MAST list,
     and returns (esp_path, manifest_links) where each link is (armo_plug, armo_local, indx, esp_name, arma_local).
     """
-    masters: List[str] = ["Fallout4.esm"]
-    master_idx: Dict[str, int] = {"fallout4.esm": 0}
+    # Collect all required masters first, then sort into canonical FO4 load-order grouping
+    # (Official Bethesda ESMs -> other .esm -> .esl -> .esp) so FO4Edit/LOOT/MO2 see zero
+    # unsorted-master warnings!
+    raw_masters: Dict[str, str] = {"fallout4.esm": "Fallout4.esm"}
+
+    def collect_master(plug_name: str):
+        kl = plug_name.lower()
+        if kl not in raw_masters:
+            raw_masters[kl] = plug_name
+
+    for sp in arma_specs:
+        for r_plug, _r_lo, _r_edid in sp["races"]:
+            collect_master(r_plug)
+        for k, v in sp["src_arma_subs"]:
+            if k in ARMA_SINGLE_FID_TAGS and len(v) == 4:
+                raw_fid = struct.unpack("<I", v)[0]
+                if raw_fid != 0:
+                    own, _lo = owner_and_local(raw_fid, sp["src_arma_masters"], sp["src_arma_plugin"])
+                    collect_master(own)
+
+    bethesda_rank = {nm.lower(): i for i, nm in enumerate(BETHESDA_GEAR_ESMS)}
+
+    def master_sort_key(plug_name: str) -> Tuple[int, int, str]:
+        pl = plug_name.lower()
+        if pl in bethesda_rank:
+            return (0, bethesda_rank[pl], pl)
+        if pl.endswith(".esm"):
+            return (1, 0, pl)
+        if pl.endswith(".esl"):
+            return (2, 0, pl)
+        return (3, 0, pl)
+
+    masters: List[str] = sorted(raw_masters.values(), key=master_sort_key)
+    master_idx: Dict[str, int] = {m.lower(): i for i, m in enumerate(masters)}
 
     def ensure_master(plug_name: str) -> int:
         kl = plug_name.lower()
@@ -891,17 +923,6 @@ def write_esl_arma_shard(
             master_idx[kl] = len(masters)
             masters.append(plug_name)
         return master_idx[kl]
-
-    # Pre-register all required masters from race plugins and ARMA FormID subrecords
-    for sp in arma_specs:
-        for r_plug, _r_lo, _r_edid in sp["races"]:
-            ensure_master(r_plug)
-        for k, v in sp["src_arma_subs"]:
-            if k in ARMA_SINGLE_FID_TAGS and len(v) == 4:
-                raw_fid = struct.unpack("<I", v)[0]
-                if raw_fid != 0:
-                    own, _lo = owner_and_local(raw_fid, sp["src_arma_masters"], sp["src_arma_plugin"])
-                    ensure_master(own)
 
     def remap(owner_plug: str, local_fid: int) -> int:
         return (ensure_master(owner_plug) << 24) | (local_fid & 0x00FFFFFF)
@@ -921,6 +942,8 @@ def write_esl_arma_shard(
 
         new_subs: List[Tuple[bytes, bytes]] = []
         has_dnam = False
+        wrote_mod2 = False
+        wrote_mod3 = False
         for k, v in sp["src_arma_subs"]:
             if k == b"EDID":
                 new_subs.append((k, zstr(sp["edid"])))
@@ -933,9 +956,11 @@ def write_esl_arma_shard(
                 continue  # Replace HumanRace additionalRaces with geometry-group sibling races below
             elif k == b"MOD2":
                 new_subs.append((k, zstr(sp["rel_m"])))
+                wrote_mod2 = True
             elif k == b"MOD3":
                 new_subs.append((k, zstr(sp["rel_f"])))
-            elif k in (b"MO2T", b"MO3T", b"MOD4", b"MO4T", b"MOD5", b"MO5T"):
+                wrote_mod3 = True
+            elif k in (b"MO2T", b"MO3T", b"MOD4", b"MO4T", b"MO4S", b"MOD5", b"MO5T", b"MO5S"):
                 continue
             elif k in ARMA_SINGLE_FID_TAGS and len(v) == 4:
                 raw_fid = struct.unpack("<I", v)[0]
@@ -946,6 +971,13 @@ def write_esl_arma_shard(
                     new_subs.append((k, v))
             else:
                 new_subs.append((k, v))
+
+        # Guarantee both male (MOD2) and female (MOD3) refitted paths exist even when vanilla
+        # unisex headgear omitted MOD3, so dimorphic races always get gender-matched fits!
+        if not wrote_mod2 and sp["rel_m"]:
+            new_subs.append((b"MOD2", zstr(sp["rel_m"])))
+        if not wrote_mod3 and sp["rel_f"]:
+            new_subs.append((b"MOD3", zstr(sp["rel_f"])))
 
         if not has_dnam:
             new_subs.append((b"DNAM", struct.pack("<BBHBBHf", 1, 1, 0, 0, 0, 0, 0.0)))
@@ -959,8 +991,9 @@ def write_esl_arma_shard(
         for armo_plug, armo_local, indx in sp["linked_armos"]:
             manifest_links.append((armo_plug, armo_local, indx, esp_name, arma_local))
 
+    # Use FO4 header version 0.95 (universal across 1.10.163 OG, 1.10.980+ NG, CK, and FO4Edit)
     tes4_subs = [
-        (b"HEDR", struct.pack("<fII", 1.0, len(arma_blobs) + 1, next_local)),
+        (b"HEDR", struct.pack("<fII", 0.95, len(arma_blobs) + 1, next_local)),
         (b"CNAM", zstr("AnthroCore")),
         (b"SNAM", zstr(f"AnthroCore Zero-Conflict Headgear ARMA Refits ({len(arma_blobs)} ARMAs)")),
     ]

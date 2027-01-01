@@ -501,6 +501,7 @@ namespace AnthroCore
 		std::size_t linkedCount = 0;
 		std::size_t skippedCount = 0;
 		std::unordered_set<std::uint32_t> touchedArmos;
+		std::unordered_set<std::string> warnedMissingArmaPlugins;
 
 		for (const auto& mf : manifests) {
 			std::ifstream in(mf);
@@ -541,8 +542,20 @@ namespace AnthroCore
 					continue;
 				}
 
+				const std::string armaPlugStr = Trim(parts[3]);
+				if (const auto* afile = dh->LookupModByName(armaPlugStr); !afile || afile->compileIndex == 0xFF) {
+					if (warnedMissingArmaPlugins.insert(ToLower(armaPlugStr)).second) {
+						F4SE::log::warn(
+							"Headgear manifest '{}' references '{}' which is not active in your load order — enable it in MO2/Vortex for refits to load!",
+							mf.filename().string(),
+							armaPlugStr);
+					}
+					++skippedCount;
+					continue;
+				}
+
 				auto* armoForm = lookupFormSafe(Trim(parts[0]), armoLocal);
-				auto* armaForm = lookupFormSafe(Trim(parts[3]), armaLocal);
+				auto* armaForm = lookupFormSafe(armaPlugStr, armaLocal);
 				auto* armo = armoForm ? armoForm->As<RE::TESObjectARMO>() : nullptr;
 				auto* arma = armaForm ? armaForm->As<RE::TESObjectARMA>() : nullptr;
 				if (!armo || !arma || !arma->formRace) {
