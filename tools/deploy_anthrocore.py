@@ -16,10 +16,40 @@ EXE_SRC = os.path.join(ROOT, "releases", "AnthroCore_HeadgearRefitter.exe")
 INI_SRC = os.path.join(ROOT, "f4se_plugin", "AnthroCore.ini")
 SCRIPTS_SRC = os.path.join(ROOT, "scripts")
 README_SRC = os.path.join(ROOT, "README.md")
+LICENSE_SRC = os.path.join(ROOT, "LICENSE")
+REQ_SRC = os.path.join(ROOT, "requirements.txt")
+TOOLS_DIR = os.path.join(ROOT, "tools")
+TOOL_SCRIPTS = (
+    "refit_headgear_gui.py",
+    "refit_headgear.py",
+    "anthro_anatomy.py",
+    "nif_tool.py",
+    "fo4_nif_mesh.py",
+    "prep_dual_body.py",
+)
 MO2_DST_DEFAULT = os.path.join(os.environ.get("MO2_MODS_DIR", r"C:\Modding\MO2\mods"), "AnthroCore")
 
 
-def deploy(include_ini: bool, headgear_dir: str, mo2_dst: str, zip_path: str):
+def _pack_zip(src_dir: str, zip_path: str):
+    os.makedirs(os.path.dirname(os.path.abspath(zip_path)), exist_ok=True)
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for r, _, fs in os.walk(src_dir):
+            for fn in sorted(fs):
+                full = os.path.join(r, fn)
+                zf.write(full, os.path.relpath(full, src_dir).replace("\\", "/"))
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        assert zf.testzip() is None
+    print(f"Packaged ZIP -> {zip_path} ({os.path.getsize(zip_path)/1024:.1f} KB)")
+
+
+def deploy(
+    include_ini: bool,
+    headgear_dir: str,
+    mo2_dst: str,
+    zip_path: str,
+    include_exe: bool = True,
+    exe_zip_path: str = "",
+):
     assert os.path.isfile(DLL_SRC), f"Missing compiled DLL: {DLL_SRC}"
     stage = os.path.join(ROOT, "work", "_stage_deploy")
     if os.path.exists(stage):
@@ -34,12 +64,14 @@ def deploy(include_ini: bool, headgear_dir: str, mo2_dst: str, zip_path: str):
         shutil.copy2(INI_SRC, os.path.join(cfg_dir, "AnthroCore.ini"))
     if os.path.isdir(SCRIPTS_SRC):
         shutil.copytree(SCRIPTS_SRC, os.path.join(stage, "Scripts"), dirs_exist_ok=True)
-    if os.path.isfile(EXE_SRC):
+    if include_exe and os.path.isfile(EXE_SRC):
         tools_dst = os.path.join(stage, "Tools")
         os.makedirs(tools_dst, exist_ok=True)
         shutil.copy2(EXE_SRC, os.path.join(tools_dst, "AnthroCore_HeadgearRefitter.exe"))
     if os.path.isfile(README_SRC):
         shutil.copy2(README_SRC, os.path.join(stage, "README.md"))
+    if os.path.isfile(LICENSE_SRC):
+        shutil.copy2(LICENSE_SRC, os.path.join(stage, "LICENSE"))
 
     if headgear_dir and os.path.isdir(headgear_dir):
         for root_d, _, files in os.walk(headgear_dir):
@@ -62,28 +94,50 @@ def deploy(include_ini: bool, headgear_dir: str, mo2_dst: str, zip_path: str):
         print(f"Deployed MO2 mod -> {mo2_dst}")
 
     if zip_path:
-        os.makedirs(os.path.dirname(os.path.abspath(zip_path)), exist_ok=True)
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            for r, _, fs in os.walk(stage):
-                for fn in sorted(fs):
-                    full = os.path.join(r, fn)
-                    zf.write(full, os.path.relpath(full, stage).replace("\\", "/"))
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            assert zf.testzip() is None
-        print(f"Packaged ZIP -> {zip_path} ({os.path.getsize(zip_path)/1024:.1f} KB)")
+        _pack_zip(stage, zip_path)
 
     shutil.rmtree(stage)
+
+    if exe_zip_path:
+        assert os.path.isfile(EXE_SRC), f"Missing standalone refitter EXE: {EXE_SRC}"
+        exe_stage = os.path.join(ROOT, "work", "_stage_deploy_exe")
+        if os.path.exists(exe_stage):
+            shutil.rmtree(exe_stage)
+        tools_out = os.path.join(exe_stage, "Tools")
+        os.makedirs(tools_out, exist_ok=True)
+        shutil.copy2(EXE_SRC, os.path.join(tools_out, "AnthroCore_HeadgearRefitter.exe"))
+        for sname in TOOL_SCRIPTS:
+            sp = os.path.join(TOOLS_DIR, sname)
+            if os.path.isfile(sp):
+                shutil.copy2(sp, os.path.join(tools_out, sname))
+        if os.path.isfile(REQ_SRC):
+            shutil.copy2(REQ_SRC, os.path.join(tools_out, "requirements.txt"))
+        if os.path.isfile(README_SRC):
+            shutil.copy2(README_SRC, os.path.join(exe_stage, "README.md"))
+        if os.path.isfile(LICENSE_SRC):
+            shutil.copy2(LICENSE_SRC, os.path.join(exe_stage, "LICENSE"))
+        _pack_zip(exe_stage, exe_zip_path)
+        shutil.rmtree(exe_stage)
 
 
 def main():
     ap = argparse.ArgumentParser(description="Deploy AnthroCore to MO2 / ZIP")
     ap.add_argument("--include-ini", action="store_true", help="Include sample AnthroCore.ini")
+    ap.add_argument("--no-exe", action="store_true", help="Omit Tools/AnthroCore_HeadgearRefitter.exe from the main ZIP")
     ap.add_argument("--headgear-dir", default="", help="Optional refit_headgear.py output folder to bundle")
     ap.add_argument("--mo2", action="store_true", help="Deploy to MO2 mods/AnthroCore")
     ap.add_argument("--mo2-dst", default=MO2_DST_DEFAULT, help="Override MO2 destination directory")
-    ap.add_argument("--zip", dest="zip_path", default="", help="Optional ZIP output path")
+    ap.add_argument("--zip", dest="zip_path", default="", help="Optional main ZIP output path")
+    ap.add_argument("--exe-zip", dest="exe_zip_path", default="", help="Optional standalone Headgear Refitter EXE ZIP output path")
     args = ap.parse_args()
-    deploy(args.include_ini, args.headgear_dir, args.mo2_dst if args.mo2 else "", args.zip_path)
+    deploy(
+        args.include_ini,
+        args.headgear_dir,
+        args.mo2_dst if args.mo2 else "",
+        args.zip_path,
+        include_exe=not args.no_exe,
+        exe_zip_path=args.exe_zip_path,
+    )
 
 
 if __name__ == "__main__":

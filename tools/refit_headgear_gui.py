@@ -447,14 +447,81 @@ def _extract_headgear_tris_hs(nif_bytes: bytes) -> tuple[np.ndarray, np.ndarray]
     return np.vstack(all_v), np.vstack(all_t)
 
 
-def _load_headgear_catalog(fo4_data: str, extra_gear_esps: list[str]) -> tuple[list[dict], VirtualAssetResolver]:
-    """Scan Vanilla + DLCs + optional modded gear ESPs to build a previewable headgear catalog."""
-    gear_esps = list(extra_gear_esps)
-    if not gear_esps and os.path.isdir(fo4_data):
+def _read_active_load_order(mo2_env: dict, fo4_data: str) -> tuple[set[str] | None, set[str] | None]:
+    """
+    Read active plugin names (*Plugin.esp) and enabled MO2 mod folders (+ModName) so auto-scanners
+    target the user's actual active load order instead of disabled/archived mods.
+    Works for MO2 (profile plugins.txt + modlist.txt), MO2 live USVFS, and Vortex/manual (%LOCALAPPDATA%/Fallout4/plugins.txt).
+    """
+    active_plugs: set[str] | None = None
+    enabled_mods: set[str] | None = None
+
+    profs = mo2_env.get("mo2_profiles", "")
+    prof = mo2_env.get("mo2_profile", "")
+    if profs and prof:
+        pdir = os.path.join(profs, prof)
+        ptxt = os.path.join(pdir, "plugins.txt")
+        if os.path.isfile(ptxt):
+            try:
+                active_plugs = set()
+                with open(ptxt, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        s = line.strip()
+                        if s.startswith("*") and len(s) > 1:
+                            active_plugs.add(s[1:].strip().lower())
+            except OSError:
+                active_plugs = None
+        mtxt = os.path.join(pdir, "modlist.txt")
+        if os.path.isfile(mtxt):
+            try:
+                enabled_mods = set()
+                with open(mtxt, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        s = line.strip()
+                        if s.startswith("+") and len(s) > 1:
+                            enabled_mods.add(s[1:].strip().lower())
+            except OSError:
+                enabled_mods = None
+
+    # Fallback for Vortex / manual installs: %LOCALAPPDATA%\Fallout4\plugins.txt
+    if active_plugs is None and not mo2_env.get("mo2_mods"):
+        la = os.environ.get("LOCALAPPDATA", "")
+        v_ptxt = os.path.join(la, "Fallout4", "plugins.txt") if la else ""
+        if v_ptxt and os.path.isfile(v_ptxt):
+            try:
+                s_plugs = set()
+                with open(v_ptxt, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        s = line.strip()
+                        if s.startswith("*") and len(s) > 1:
+                            s_plugs.add(s[1:].strip().lower())
+                if s_plugs:
+                    active_plugs = s_plugs
+            except OSError:
+                pass
+
+    return active_plugs, enabled_mods
+
+
+def _load_headgear_catalog(
+    fo4_data: str,
+    extra_gear_esps: list[str],
+    include_vanilla: bool = True,
+) -> tuple[list[dict], VirtualAssetResolver]:
+    """Scan Vanilla + DLCs and/or modded gear ESPs to build a previewable headgear catalog."""
+    gear_esps: list[str] = []
+    seen_ep: set[str] = set()
+    if include_vanilla and os.path.isdir(fo4_data):
         for esm in rh.BETHESDA_GEAR_ESMS:
-            p = os.path.join(fo4_data, esm)
-            if os.path.isfile(p):
+            p = os.path.normpath(os.path.join(fo4_data, esm))
+            if os.path.isfile(p) and os.path.normcase(p) not in seen_ep:
+                seen_ep.add(os.path.normcase(p))
                 gear_esps.append(p)
+    for ep in extra_gear_esps:
+        p = os.path.normpath(ep)
+        if os.path.isfile(p) and os.path.normcase(p) not in seen_ep:
+            seen_ep.add(os.path.normcase(p))
+            gear_esps.append(p)
 
     roots = []
     for ep in gear_esps:
@@ -468,12 +535,24 @@ def _load_headgear_catalog(fo4_data: str, extra_gear_esps: list[str]) -> tuple[l
     arma_by_key: dict[tuple[str, int], dict] = {}
     items: list[dict] = []
 
-    # Pass 1: gather ARMAs (including RNAM & Additional Races so Dogmeat/creature ARMAs are skipped)
-    for ep in gear_esps:
+    # Preload Bethesda ARMAs & non-humanoid RACE skeletons for cross-master resolution even when include_vanilla=False
+    lookup_esps = list(gear_esps)
+    if not include_vanilla and os.path.isdir(fo4_data):
+        for esm in rh.BETHESDA_GEAR_ESMS:
+            p = os.path.normpath(os.path.join(fo4_data, esm))
+            if os.path.isfile(p) and os.path.normcase(p) not in seen_ep:
+                lookup_esps.append(p)
+
+    # Pass 1: gather non-humanoid RACE skeletons & ARMAs (rejects MrHandy/FeralGhoul/SentryBot/Dogmeat ARMAs
+    # even when Bethesda left RNAM=HumanRace set by mistake alongside a creature race!)
+    non_human_races: set = set(rh.KNOWN_NON_HUMANOID_RACES)
+    raw_armas: list[tuple[str, list[str], tuple[str, int], str, int, int, list[int], str, str]] = []
+    for ep in lookup_esps:
         if not os.path.isfile(ep):
             continue
         pname = os.path.basename(ep)
-        masters, by_sig = rh.scan_plugin_records_with_flags(ep, {b"ARMA"})
+        masters, by_sig = rh.scan_plugin_records_with_flags(ep, {b"RACE", b"ARMA"})
+        non_human_races.update(rh.collect_non_humanoid_races(by_sig.get(b"RACE", {}), masters, pname))
         for fid, (_rflags, subs) in by_sig.get(b"ARMA", {}).items():
             own, lfid = rh.owner_and_local(fid, masters, pname)
             bod2 = 0
@@ -494,10 +573,13 @@ def _load_headgear_catalog(fo4_data: str, extra_gear_esps: list[str]) -> tuple[l
                     mod2 = d.rstrip(b"\x00").decode("latin1", errors="ignore")
                 elif s == b"MOD3":
                     mod3 = d.rstrip(b"\x00").decode("latin1", errors="ignore")
-            is_human = (rnam == rh.HUMAN_RACE_FID) or (rh.HUMAN_RACE_FID in adds)
-            arma_by_key[(own.lower(), lfid)] = {
-                "edid": edid, "bod2": bod2, "mod2": mod2, "mod3": mod3, "is_human": is_human,
-            }
+            raw_armas.append((pname, masters, (own.lower(), lfid), edid, bod2, rnam, adds, mod2, mod3))
+
+    for pname, masters, key, edid, bod2, rnam, adds, mod2, mod3 in raw_armas:
+        is_human, _ = rh.is_valid_human_headgear_arma(rnam, adds, masters, pname, mod2, mod3, non_human_races)
+        arma_by_key[key] = {
+            "edid": edid, "bod2": bod2, "mod2": mod2, "mod3": mod3, "is_human": is_human,
+        }
 
     # Pass 2: gather playable human headgear ARMOs (exact parity with refit_headgear.py filters)
     seen_edids: set[str] = set()
@@ -546,6 +628,10 @@ def _load_headgear_catalog(fo4_data: str, extra_gear_esps: list[str]) -> tuple[l
                     "plugin": pname,
                     "bod2": bod2 | ad["bod2"],
                     "nif_rel": nif_rel,
+                    "arma_key": (own.lower(), lfid),
+                    "arma_edid": ad["edid"] or edid,
+                    "male_nif": ad["mod2"] or nif_rel,
+                    "female_nif": ad["mod3"] or nif_rel,
                 })
                 break
 
@@ -605,8 +691,8 @@ class HeadgearRefitGUI(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("AnthroCore — Headgear Refitter & Fit Preview")
-        self.geometry("960x740")
-        self.minsize(860, 660)
+        self.geometry("1020x830")
+        self.minsize(880, 730)
 
         style = ttk.Style(self)
         for theme in ("vista", "clam", "default"):
@@ -636,10 +722,11 @@ class HeadgearRefitGUI(tk.Tk):
             default_out = os.path.join(REPO_ROOT, "work", self._last_patch_name)
         self.out_dir_var = tk.StringVar(value=default_out)
         self.patch_name_var.trace_add("write", self._on_patch_name_changed)
-        self.clean_out_var = tk.BooleanVar(value=True)
+        self.clean_out_var = tk.BooleanVar(value=False)
         self.make_zip_var = tk.BooleanVar(value=False)
         self.apply_tweaks_to_batch_var = tk.BooleanVar(value=True)
 
+        self.include_vanilla_var = tk.BooleanVar(value=True)
         self.cat_eyewear = tk.BooleanVar(value=True)
         self.cat_mask = tk.BooleanVar(value=True)
         self.cat_hat = tk.BooleanVar(value=True)
@@ -657,9 +744,21 @@ class HeadgearRefitGUI(tk.Tk):
         self.tw_ox = tk.DoubleVar(value=0.0)
         self.tw_oy = tk.DoubleVar(value=0.0)
         self.tw_oz = tk.DoubleVar(value=0.0)
+        self.tw_back_tuck = tk.DoubleVar(value=0.0)
+        self.tw_eye_dist = tk.DoubleVar(value=0.0)
         self.tw_scale = tk.DoubleVar(value=1.0)
         self.tw_snout = tk.DoubleVar(value=1.0)
         self.tw_clear = tk.DoubleVar(value=0.0)
+
+        self._global_tweaks: dict = self._default_tweaks()
+        self._per_race_tweaks: dict[str, dict] = {}
+        self._per_race_labels: dict[str, str] = {}
+        self._active_race_edid: str = ""
+        self._active_gear_item: dict | None = None
+        self._loading_sliders: bool = False
+        self.tweak_scope_var = tk.StringVar(value="race")
+        self.tweak_status_var = tk.StringVar(value="No per-race overrides saved yet.")
+        self.item_prot_var = tk.StringVar(value="")
 
         self._catalog: list[dict] = []
         self._detected_heads: list[dict] = []
@@ -757,25 +856,31 @@ class HeadgearRefitGUI(tk.Tk):
         ttk.Button(r_btns, text="Remove Selected", width=24, command=self._remove_selected_races).pack(pady=1)
         ttk.Button(r_btns, text="Clear All", width=24, command=self._clear_races).pack(pady=1)
 
-        # 3. Headgear Scope & Optional Modded Gear ESPs
+        # 3. Headgear Scope & Modded Gear ESPs
         f_gear = ttk.LabelFrame(
             root,
-            text="3. Headgear Sources (leave list empty for Vanilla + all installed GOTY DLCs)",
+            text="3. Headgear Sources (Vanilla/DLC + Optional Modded Headwear Plugins)",
             padding=8,
         )
         f_gear.pack(fill=tk.X, pady=4)
 
         cats = ttk.Frame(f_gear)
         cats.pack(fill=tk.X, pady=(0, 6))
-        ttk.Label(cats, text="Categories:").pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Checkbutton(cats, text="Eyewear (Glasses/Goggles)", variable=self.cat_eyewear).pack(side=tk.LEFT, padx=6)
-        ttk.Checkbutton(cats, text="Masks / Bandanas", variable=self.cat_mask).pack(side=tk.LEFT, padx=6)
-        ttk.Checkbutton(cats, text="Hats / Hoods", variable=self.cat_hat).pack(side=tk.LEFT, padx=6)
-        ttk.Checkbutton(cats, text="Full Helmets", variable=self.cat_helmet).pack(side=tk.LEFT, padx=6)
+        ttk.Checkbutton(
+            cats,
+            text="Include Vanilla + GOTY DLCs",
+            variable=self.include_vanilla_var,
+            command=self._invalidate_catalog,
+        ).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(cats, text="Categories:").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Checkbutton(cats, text="Eyewear", variable=self.cat_eyewear).pack(side=tk.LEFT, padx=4)
+        ttk.Checkbutton(cats, text="Masks / Bandanas", variable=self.cat_mask).pack(side=tk.LEFT, padx=4)
+        ttk.Checkbutton(cats, text="Hats / Hoods", variable=self.cat_hat).pack(side=tk.LEFT, padx=4)
+        ttk.Checkbutton(cats, text="Full Helmets", variable=self.cat_helmet).pack(side=tk.LEFT, padx=4)
 
         g_row = ttk.Frame(f_gear)
         g_row.pack(fill=tk.X)
-        self.gear_listbox = tk.Listbox(g_row, height=3, selectmode=tk.EXTENDED)
+        self.gear_listbox = tk.Listbox(g_row, height=4, selectmode=tk.EXTENDED)
         g_scroll = ttk.Scrollbar(g_row, orient=tk.VERTICAL, command=self.gear_listbox.yview)
         self.gear_listbox.config(yscrollcommand=g_scroll.set)
         self.gear_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -783,8 +888,10 @@ class HeadgearRefitGUI(tk.Tk):
 
         g_btns = ttk.Frame(g_row)
         g_btns.pack(side=tk.RIGHT, fill=tk.Y)
-        ttk.Button(g_btns, text="Add Gear ESP...", width=18, command=self._add_gear_esps).pack(pady=2)
-        ttk.Button(g_btns, text="Remove Selected", width=18, command=self._remove_selected_gear).pack(pady=2)
+        ttk.Button(g_btns, text="Scan Mods for Headwear", width=24, command=self._scan_mods_for_headwear).pack(pady=1)
+        ttk.Button(g_btns, text="Add Gear ESP...", width=24, command=self._add_gear_esps).pack(pady=1)
+        ttk.Button(g_btns, text="Remove Selected", width=24, command=self._remove_selected_gear).pack(pady=1)
+        ttk.Button(g_btns, text="Clear Extra Gear", width=24, command=self._clear_gear_esps).pack(pady=1)
 
         # 4. Output Settings
         f_out = ttk.LabelFrame(root, text="4. Output Folder & Packaging", padding=8)
@@ -800,7 +907,7 @@ class HeadgearRefitGUI(tk.Tk):
         o_row2.pack(fill=tk.X)
         ttk.Label(o_row2, text="Patch Name:", width=14).pack(side=tk.LEFT)
         ttk.Entry(o_row2, textvariable=self.patch_name_var, width=26).pack(side=tk.LEFT, padx=(0, 10))
-        ttk.Checkbutton(o_row2, text="Clean output first", variable=self.clean_out_var).pack(side=tk.LEFT, padx=5)
+        ttk.Checkbutton(o_row2, text="Force full rebuild", variable=self.clean_out_var).pack(side=tk.LEFT, padx=5)
         ttk.Checkbutton(o_row2, text="Also create .zip", variable=self.make_zip_var).pack(side=tk.LEFT, padx=5)
         ttk.Checkbutton(o_row2, text="Apply Preview Tweaks", variable=self.apply_tweaks_to_batch_var).pack(side=tk.LEFT, padx=5)
 
@@ -880,23 +987,44 @@ class HeadgearRefitGUI(tk.Tk):
         qa_bar = ttk.Label(left, textvariable=self.preview_qa_var, font=("Consolas", 9), padding=(2, 4))
         qa_bar.pack(fill=tk.X)
 
-        # Right panel: Tweak sliders
-        right = ttk.LabelFrame(body, text="Fit Tweaks (Live Preview)", padding=10, width=315)
+        # Right panel: Tweak sliders (Global or Per-Race)
+        right = ttk.LabelFrame(body, text="Fit Tweaks (Live Preview)", padding=8, width=325)
         right.pack(side=tk.RIGHT, fill=tk.Y)
         right.pack_propagate(False)
+
+        scope_box = ttk.LabelFrame(right, text="Edit Scope", padding=(6, 4))
+        scope_box.pack(fill=tk.X, pady=(0, 6))
+        self.rb_scope_race = ttk.Radiobutton(
+            scope_box,
+            text="This Race: (none selected)",
+            variable=self.tweak_scope_var,
+            value="race",
+            command=self._on_tweak_scope_changed,
+        )
+        self.rb_scope_race.pack(anchor=tk.W)
+        self.rb_scope_global = ttk.Radiobutton(
+            scope_box,
+            text="Global Default (all other races)",
+            variable=self.tweak_scope_var,
+            value="global",
+            command=self._on_tweak_scope_changed,
+        )
+        self.rb_scope_global.pack(anchor=tk.W)
 
         self._tweak_labels: list[tuple[tk.DoubleVar, ttk.Label, str]] = []
         slider_specs = [
             ("Offset X (Left / Right)", self.tw_ox, -3.0, 3.0, "{:+.2f}"),
             ("Offset Y (Back / Fwd)", self.tw_oy, -4.0, 4.0, "{:+.2f}"),
             ("Offset Z (Down / Up)", self.tw_oz, -4.0, 4.0, "{:+.2f}"),
+            ("Back Tuck (Rear In)", self.tw_back_tuck, -2.0, 3.0, "{:+.2f}"),
+            ("Eye Distance (Sym.)", self.tw_eye_dist, -2.0, 3.0, "{:+.2f}"),
             ("Scale Multiplier", self.tw_scale, 0.80, 1.25, "{:.2f}x"),
             ("Snout Push Mult", self.tw_snout, 0.00, 1.50, "{:.2f}x"),
             ("Extra Clearance", self.tw_clear, -0.30, 1.20, "{:+.2f}"),
         ]
         for title, var, lo, hi, fmt_s in slider_specs:
             row_hdr = ttk.Frame(right)
-            row_hdr.pack(fill=tk.X, pady=(6, 0))
+            row_hdr.pack(fill=tk.X, pady=(2, 0))
             ttk.Label(row_hdr, text=title).pack(side=tk.LEFT)
             val_lbl = ttk.Label(row_hdr, text=fmt_s.format(var.get()), font=("Consolas", 9, "bold"))
             val_lbl.pack(side=tk.RIGHT)
@@ -905,52 +1033,220 @@ class HeadgearRefitGUI(tk.Tk):
                 right, from_=lo, to=hi, variable=var, orient=tk.HORIZONTAL,
                 command=lambda _v, v=var, l=val_lbl, f=fmt_s: self._on_tweak_changed(v, l, f),
             )
-            sc.pack(fill=tk.X, pady=(0, 2))
+            sc.pack(fill=tk.X, pady=(0, 1))
 
-        ttk.Separator(right, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=10)
+        ttk.Separator(right, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=5)
+
+        # Build & Protect just this single (race + headwear) item!
+        prot_row = ttk.Frame(right)
+        prot_row.pack(fill=tk.X, pady=(0, 2))
+        self.btn_build_single = ttk.Button(
+            prot_row, text="Build This Item (Protected)", command=self._build_single_item_ui
+        )
+        self.btn_build_single.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        self.btn_unprotect = ttk.Button(
+            prot_row, text="Unprotect", width=10, command=self._unprotect_single_item_ui, state=tk.DISABLED
+        )
+        self.btn_unprotect.pack(side=tk.RIGHT)
+        ttk.Label(
+            right,
+            textvariable=self.item_prot_var,
+            foreground="#2e7d32",
+            wraplength=298,
+            justify=tk.LEFT,
+            font=("Segoe UI", 8, "bold"),
+        ).pack(anchor=tk.W, pady=(0, 2))
+
+        ttk.Label(
+            right,
+            textvariable=self.tweak_status_var,
+            foreground="#2e6da4",
+            wraplength=298,
+            justify=tk.LEFT,
+            font=("Segoe UI", 8),
+        ).pack(anchor=tk.W, pady=(0, 3))
         ttk.Checkbutton(
-            right, text="Apply these tweaks to Batch Build", variable=self.apply_tweaks_to_batch_var
-        ).pack(anchor=tk.W, pady=(0, 8))
-        ttk.Button(right, text="Reset Tweaks to Default", command=self._reset_tweaks).pack(fill=tk.X, pady=2)
+            right, text="Apply preview tweaks to Batch Build", variable=self.apply_tweaks_to_batch_var
+        ).pack(anchor=tk.W, pady=(0, 4))
+
+        btn_r1 = ttk.Frame(right)
+        btn_r1.pack(fill=tk.X, pady=1)
+        ttk.Button(btn_r1, text="Reset Current", command=self._reset_tweaks).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        ttk.Button(btn_r1, text="Clear Overrides", command=self._clear_all_race_overrides).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(3, 0))
+
+        btn_r2 = ttk.Frame(right)
+        btn_r2.pack(fill=tk.X, pady=(2, 1))
+        ttk.Button(btn_r2, text="Save Tweaks...", command=self._save_tweaks_json).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        ttk.Button(btn_r2, text="Load Tweaks...", command=self._load_tweaks_json).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(3, 0))
 
         legend = (
-            "\nColor Legend:\n"
-            "  Warm Clay  = Target Head\n"
-            "  Teal Blue  = Refitted Headwear\n"
-            "  Bright Red = Clipping / Penetration\n"
-            "  Orange     = Unfitted Original (opt.)"
+            "Colors: Clay=Head | Blue=Fit | Red=Clip | Orange=Orig"
         )
         ttk.Label(right, text=legend, foreground="#555555", justify=tk.LEFT, font=("Segoe UI", 8)).pack(
-            anchor=tk.W, pady=(8, 0)
+            anchor=tk.W, pady=(4, 0)
         )
 
     # ------------------------------------------------------------------ Preview & Tweak Logic
+    @staticmethod
+    def _default_tweaks() -> dict:
+        return {
+            "offset_x": 0.0,
+            "offset_y": 0.0,
+            "offset_z": 0.0,
+            "back_tuck": 0.0,
+            "eye_dist_add": 0.0,
+            "scale_mult": 1.0,
+            "snout_mult": 1.0,
+            "clearance_add": 0.0,
+        }
+
     def _current_tweaks(self) -> dict:
         return {
             "offset_x": round(float(self.tw_ox.get()), 3),
             "offset_y": round(float(self.tw_oy.get()), 3),
             "offset_z": round(float(self.tw_oz.get()), 3),
+            "back_tuck": round(float(self.tw_back_tuck.get()), 3),
+            "eye_dist_add": round(float(self.tw_eye_dist.get()), 3),
             "scale_mult": round(float(self.tw_scale.get()), 3),
             "snout_mult": round(float(self.tw_snout.get()), 3),
             "clearance_add": round(float(self.tw_clear.get()), 3),
         }
 
+    def _load_sliders_from_dict(self, tw: dict):
+        self._loading_sliders = True
+        try:
+            d = self._default_tweaks()
+            d.update(tw or {})
+            self.tw_ox.set(float(d["offset_x"]))
+            self.tw_oy.set(float(d["offset_y"]))
+            self.tw_oz.set(float(d["offset_z"]))
+            self.tw_back_tuck.set(float(d["back_tuck"]))
+            self.tw_eye_dist.set(float(d["eye_dist_add"]))
+            self.tw_scale.set(float(d["scale_mult"]))
+            self.tw_snout.set(float(d["snout_mult"]))
+            self.tw_clear.set(float(d["clearance_add"]))
+            for var, lbl, fmt_s in self._tweak_labels:
+                lbl.config(text=fmt_s.format(var.get()))
+        finally:
+            self._loading_sliders = False
+
+    def _refresh_tweak_scope_ui(self):
+        if self._active_race_edid:
+            rk = self._active_race_edid.lower()
+            has_ov = rk in self._per_race_tweaks
+            self.rb_scope_race.config(
+                text=f"This Race: {self._active_race_edid}" + (" *" if has_ov else ""),
+                state=tk.NORMAL,
+            )
+        else:
+            self.rb_scope_race.config(text="This Race: (custom loose .nif)", state=tk.DISABLED)
+            if self.tweak_scope_var.get() == "race":
+                self.tweak_scope_var.set("global")
+
+        n_ov = len(self._per_race_tweaks)
+        if n_ov > 0:
+            names = [self._per_race_labels.get(k, k) for k in sorted(self._per_race_tweaks.keys())]
+            shown = ", ".join(names[:4]) + (f" +{n_ov - 4} more" if n_ov > 4 else "")
+            self.tweak_status_var.set(f"Per-race overrides ({n_ov}): {shown}")
+        else:
+            self.tweak_status_var.set("No per-race overrides saved yet (using Global Default).")
+
+    def _on_tweak_scope_changed(self):
+        if self.tweak_scope_var.get() == "race" and self._active_race_edid:
+            rk = self._active_race_edid.lower()
+            tw = self._per_race_tweaks.get(rk, self._global_tweaks)
+            self._load_sliders_from_dict(tw)
+        else:
+            self._load_sliders_from_dict(self._global_tweaks)
+        self._refresh_tweak_scope_ui()
+        self._run_live_preview_refit()
+
     def _on_tweak_changed(self, var: tk.DoubleVar, lbl: ttk.Label, fmt_s: str):
         lbl.config(text=fmt_s.format(var.get()))
+        if self._loading_sliders:
+            return
+        cur = self._current_tweaks()
+        if self.tweak_scope_var.get() == "race" and self._active_race_edid:
+            rk = self._active_race_edid.lower()
+            self._per_race_tweaks[rk] = cur
+            self._per_race_labels[rk] = self._active_race_edid
+        else:
+            self._global_tweaks = cur
+        self._refresh_tweak_scope_ui()
         if self._tweak_after_id is not None:
             self.after_cancel(self._tweak_after_id)
         self._tweak_after_id = self.after(90, self._run_live_preview_refit)
 
     def _reset_tweaks(self):
-        self.tw_ox.set(0.0)
-        self.tw_oy.set(0.0)
-        self.tw_oz.set(0.0)
-        self.tw_scale.set(1.0)
-        self.tw_snout.set(1.0)
-        self.tw_clear.set(0.0)
-        for var, lbl, fmt_s in self._tweak_labels:
-            lbl.config(text=fmt_s.format(var.get()))
+        if self.tweak_scope_var.get() == "race" and self._active_race_edid:
+            rk = self._active_race_edid.lower()
+            self._per_race_tweaks.pop(rk, None)
+            self._per_race_labels.pop(rk, None)
+            self._load_sliders_from_dict(self._global_tweaks)
+        else:
+            self._global_tweaks = self._default_tweaks()
+            self._load_sliders_from_dict(self._global_tweaks)
+        self._refresh_tweak_scope_ui()
         self._run_live_preview_refit()
+
+    def _clear_all_race_overrides(self):
+        self._per_race_tweaks.clear()
+        self._per_race_labels.clear()
+        self._load_sliders_from_dict(self._global_tweaks)
+        self._refresh_tweak_scope_ui()
+        self._run_live_preview_refit()
+
+    def _save_tweaks_json(self):
+        init_d = self.out_dir_var.get().strip() or self.mo2_mods_var.get().strip() or None
+        p = filedialog.asksaveasfilename(
+            title="Save Fit Tweaks Preset (Global + Per-Race)",
+            initialdir=init_d if init_d and os.path.isdir(init_d) else None,
+            defaultextension=".json",
+            initialfile="anthrocore_fit_tweaks.json",
+            filetypes=[("JSON Files", "*.json"), ("All Files", "*.*")],
+        )
+        if not p:
+            return
+        payload = {
+            "global": self._global_tweaks,
+            "per_race": {self._per_race_labels.get(k, k): v for k, v in sorted(self._per_race_tweaks.items())},
+        }
+        try:
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+            self._append_log(f"Saved fit tweaks ({len(self._per_race_tweaks)} per-race override(s)) -> {p}\n")
+        except OSError as e:
+            messagebox.showerror("Save Tweaks Error", f"Could not write tweaks JSON:\n{e}")
+
+    def _load_tweaks_json(self):
+        init_d = self.out_dir_var.get().strip() or self.mo2_mods_var.get().strip() or None
+        p = filedialog.askopenfilename(
+            title="Load Fit Tweaks Preset (JSON)",
+            initialdir=init_d if init_d and os.path.isdir(init_d) else None,
+            filetypes=[("JSON Files", "*.json"), ("All Files", "*.*")],
+        )
+        if not p:
+            return
+        try:
+            data = json.load(open(p, "r", encoding="utf-8"))
+        except Exception as e:
+            messagebox.showerror("Load Tweaks Error", f"Could not parse tweaks JSON:\n{e}")
+            return
+        if isinstance(data.get("global"), dict):
+            d = self._default_tweaks()
+            d.update(data["global"])
+            self._global_tweaks = d
+        if isinstance(data.get("per_race"), dict):
+            self._per_race_tweaks.clear()
+            self._per_race_labels.clear()
+            for rname, rtw in data["per_race"].items():
+                if isinstance(rtw, dict):
+                    d = self._default_tweaks()
+                    d.update(rtw)
+                    self._per_race_tweaks[rname.lower()] = d
+                    self._per_race_labels[rname.lower()] = rname
+        self._on_tweak_scope_changed()
+        self._append_log(f"Loaded fit tweaks ({len(self._per_race_tweaks)} per-race override(s)) from {p}\n")
 
     def _browse_head_nif(self):
         init_d = self.mo2_mods_var.get().strip() or self.fo4_data_var.get().strip() or None
@@ -963,11 +1259,24 @@ class HeadgearRefitGUI(tk.Tk):
             return
         self.load_head_nif(p)
 
-    def load_head_bytes(self, raw: bytes, label: str, eyes_raw: bytes | None = None):
+    def load_head_bytes(self, raw: bytes, label: str, eyes_raw: bytes | None = None, race_edid: str = ""):
         try:
             hv, _hn, ht = extract_nif_vertices_headspace(raw)
             self._head_bytes = raw
             self._head_mesh = _full_tris(hv, ht)
+            self._active_race_edid = race_edid or ""
+            if self._active_race_edid:
+                rk = self._active_race_edid.lower()
+                if rk in self._per_race_tweaks:
+                    self.tweak_scope_var.set("race")
+                    self._load_sliders_from_dict(self._per_race_tweaks[rk])
+                else:
+                    self._load_sliders_from_dict(self._global_tweaks)
+            else:
+                self.tweak_scope_var.set("global")
+                self._load_sliders_from_dict(self._global_tweaks)
+            self._refresh_tweak_scope_ui()
+            self._refresh_protected_status_ui()
             self._refitter = rh.AgnosticHeadgearRefitter(raw, eyes_raw, tweaks=self._current_tweaks())
             self.head_nif_var.set(label)
             seg = self._refitter.seg
@@ -988,7 +1297,7 @@ class HeadgearRefitGUI(tk.Tk):
         except Exception as e:
             messagebox.showerror("Head NIF Error", f"Failed to read Head NIF:\n{e}")
             return
-        self.load_head_bytes(raw, os.path.basename(path))
+        self.load_head_bytes(raw, os.path.basename(path), race_edid="")
 
     def _auto_detect_heads_ui(self, silent: bool = False):
         if not self._race_esps:
@@ -1016,19 +1325,32 @@ class HeadgearRefitGUI(tk.Tk):
         if idx < 0 or idx >= len(self._detected_heads):
             return
         h = self._detected_heads[idx]
-        self.load_head_bytes(h["head_bytes"], h["label"], h.get("eyes_bytes"))
+        self.load_head_bytes(h["head_bytes"], h["label"], h.get("eyes_bytes"), race_edid=h.get("edid", ""))
+
+    def _invalidate_catalog(self):
+        self._catalog = []
+        self._resolver = None
 
     def _load_catalog_ui(self):
         fo4_data = self.fo4_data_var.get().strip()
         if not fo4_data or not os.path.isdir(fo4_data):
             messagebox.showerror("Missing Folder", "Set a valid Fallout 4 Data folder on Tab 1 first.")
             return
-        self.preview_qa_var.set("Scanning Vanilla + DLC headgear catalog...")
+        self.preview_qa_var.set("Scanning headgear catalog...")
         self.update_idletasks()
         try:
-            self._catalog, self._resolver = _load_headgear_catalog(fo4_data, self._gear_esps)
+            self._catalog, self._resolver = _load_headgear_catalog(
+                fo4_data, self._gear_esps, include_vanilla=self.include_vanilla_var.get()
+            )
             self.gear_combo["values"] = [it["label"] for it in self._catalog]
-            self.preview_qa_var.set(f"Loaded {len(self._catalog)} headgear items. Pick one or click Random.")
+            src_lbl = []
+            if self.include_vanilla_var.get():
+                src_lbl.append("Vanilla/DLC")
+            if self._gear_esps:
+                src_lbl.append(f"{len(self._gear_esps)} modded plugin(s)")
+            self.preview_qa_var.set(
+                f"Loaded {len(self._catalog)} headgear items ({' + '.join(src_lbl) or 'none'}). Pick one or click Random."
+            )
         except Exception as e:
             messagebox.showerror("Catalog Error", f"Failed to scan headgear catalog:\n{e}")
 
@@ -1048,9 +1370,11 @@ class HeadgearRefitGUI(tk.Tk):
             messagebox.showwarning("Mesh Not Found", f"Could not resolve mesh:\n{it['nif_rel']}")
             return
         self._gear_bytes = raw
+        self._active_gear_item = it
         self._gear_meta = {"bod2": it["bod2"], "edid": it["edid"]}
         ov, ot = _extract_headgear_tris_hs(raw)
         self._orig_gear_mesh = _full_tris(ov, ot)
+        self._refresh_protected_status_ui()
         self._run_live_preview_refit()
 
     def _pick_random_gear(self):
@@ -1063,9 +1387,11 @@ class HeadgearRefitGUI(tk.Tk):
             if raw:
                 self.gear_combo.current(idx)
                 self._gear_bytes = raw
+                self._active_gear_item = it
                 self._gear_meta = {"bod2": it["bod2"], "edid": it["edid"]}
                 ov, ot = _extract_headgear_tris_hs(raw)
                 self._orig_gear_mesh = _full_tris(ov, ot)
+                self._refresh_protected_status_ui()
                 self._run_live_preview_refit()
                 return
         messagebox.showwarning("Random Headwear", "Could not resolve a random headgear mesh from the catalog.")
@@ -1082,13 +1408,144 @@ class HeadgearRefitGUI(tk.Tk):
         try:
             raw = open(p, "rb").read()
             self._gear_bytes = raw
+            self._active_gear_item = None
             self._gear_meta = {"bod2": rh.SLOT_HEADTOP, "edid": os.path.splitext(os.path.basename(p))[0]}
             self.gear_select_var.set(os.path.basename(p))
             ov, ot = _extract_headgear_tris_hs(raw)
             self._orig_gear_mesh = _full_tris(ov, ot)
+            self._refresh_protected_status_ui()
             self._run_live_preview_refit()
         except Exception as e:
             messagebox.showerror("Gear NIF Error", f"Failed to load Headwear NIF:\n{e}")
+
+    def _refresh_protected_status_ui(self):
+        out_dir = self.out_dir_var.get().strip()
+        if not out_dir or not self._active_race_edid or not self._active_gear_item:
+            self.item_prot_var.set("")
+            if hasattr(self, "btn_unprotect"):
+                self.btn_unprotect.config(state=tk.DISABLED)
+            return
+        cache = rh.load_build_cache(out_dir)
+        pk = rh.protected_entry_key(self._active_race_edid, self._active_gear_item["arma_key"])
+        ent = cache.get("protected_entries", {}).get(pk)
+        if ent:
+            n_tot = len(cache.get("protected_entries", {}))
+            self.item_prot_var.set(f"PROTECTED ({ent.get('built_at', 'saved')}) — {n_tot} protected total")
+            self.btn_unprotect.config(state=tk.NORMAL)
+        else:
+            n_tot = len(cache.get("protected_entries", {}))
+            self.item_prot_var.set(f"{n_tot} protected item(s) in output folder" if n_tot else "")
+            self.btn_unprotect.config(state=tk.DISABLED)
+
+    def _build_single_item_ui(self):
+        if self._running:
+            messagebox.showinfo("Build Running", "Wait for the current build to finish first.")
+            return
+        fo4_data = self.fo4_data_var.get().strip()
+        out_dir = self.out_dir_var.get().strip()
+        patch_name = self.patch_name_var.get().strip() or "AnthroCore_HeadgearRefits"
+        if not self._active_race_edid:
+            messagebox.showinfo(
+                "Select a Race Head",
+                "Select a detected race head from the 'Target Head Mesh' dropdown first (auto-detected from your Tab 1 Race ESPs).",
+            )
+            return
+        if not self._active_gear_item or self._resolver is None:
+            messagebox.showinfo(
+                "Select a Catalog Item",
+                "Select a headwear item from the 'Headwear Item' catalog dropdown first so AnthroCore knows its ARMA/ARMO FormID.",
+            )
+            return
+        if not out_dir:
+            messagebox.showerror("Missing Output", "Set an Output Folder on Tab 1 first.")
+            return
+
+        # Gather Female + Male heads for this race from _detected_heads
+        race_edid = self._active_race_edid
+        r_heads = [h for h in self._detected_heads if h.get("edid", "").lower() == race_edid.lower()]
+        hf = next((h for h in r_heads if h.get("sex", "").lower() == "female"), None) or (r_heads[0] if r_heads else None)
+        hm = next((h for h in r_heads if h.get("sex", "").lower() == "male"), None) or hf
+        if not hf:
+            messagebox.showerror("Missing Head", f"Could not find head mesh bytes for {race_edid}.")
+            return
+
+        it = self._active_gear_item
+        f_bytes = self._resolver.read_bytes(it["female_nif"], prefix="meshes") or self._gear_bytes
+        m_bytes = self._resolver.read_bytes(it["male_nif"], prefix="meshes") or f_bytes
+        if not f_bytes:
+            messagebox.showerror("Mesh Missing", f"Could not read source NIF for {it['edid']}.")
+            return
+
+        gear_esps = self._collect_effective_gear_esps(fo4_data)
+        race_esps = list(self._race_esps)
+        roots: list[str] = []
+        for ep in race_esps + gear_esps:
+            d = os.path.dirname(os.path.abspath(ep))
+            if d not in roots:
+                roots.append(d)
+        if os.path.isdir(fo4_data) and fo4_data not in roots:
+            roots.append(fo4_data)
+
+        item_tweaks = self._current_tweaks()
+        apply_tw = self.apply_tweaks_to_batch_var.get()
+        g_tw = dict(self._global_tweaks) if apply_tw else None
+        prt = ({k: dict(v) for k, v in self._per_race_tweaks.items()} if (apply_tw and self._per_race_tweaks) else None)
+        cats = self._selected_categories()
+        mo2_mods = self.mo2_mods_var.get().strip()
+
+        self._running = True
+        self.btn_run.config(state=tk.DISABLED)
+        self.btn_build_single.config(state=tk.DISABLED)
+        self.preview_qa_var.set(f"Building protected refit for {race_edid} + {it['edid']}...")
+        self._append_log(f"\n[Protected Single Build] {race_edid} + {it['edid']} -> {out_dir}\n")
+
+        def worker():
+            try:
+                res = rh.build_single_protected_item(
+                    race_edid=race_edid,
+                    head_f_bytes=hf["head_bytes"],
+                    eyes_f_bytes=hf.get("eyes_bytes"),
+                    head_m_bytes=hm["head_bytes"] if hm else None,
+                    eyes_m_bytes=hm.get("eyes_bytes") if hm else None,
+                    arma_key=it["arma_key"],
+                    arma_edid=it["arma_edid"],
+                    armo_edid=it["edid"],
+                    bod2=it["bod2"],
+                    female_nif_bytes=f_bytes,
+                    male_nif_bytes=m_bytes,
+                    tweaks=item_tweaks,
+                    out_dir=out_dir,
+                    race_esps=race_esps,
+                    gear_esps=gear_esps,
+                    asset_roots=roots,
+                    patch_esp_base=patch_name,
+                    global_tweaks=g_tw,
+                    per_race_tweaks=prt,
+                    categories=cats,
+                    log_cb=lambda m: self._log_queue.put(("log", m)),
+                )
+                self._maybe_write_mo2_meta(out_dir, patch_name, mo2_mods)
+                self._log_queue.put((
+                    "single_done",
+                    f"ok|Built & protected {race_edid} + {it['edid']} (pen={res['stats_f']['pct_penetrating']:.1f}%). Protected from future batch builds.",
+                ))
+            except Exception as e:
+                self._log_queue.put(("log", f"\nERROR (single build): {e}\n{traceback.format_exc()}\n"))
+                self._log_queue.put(("single_done", f"error|{e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _unprotect_single_item_ui(self):
+        out_dir = self.out_dir_var.get().strip()
+        if not out_dir or not self._active_race_edid or not self._active_gear_item:
+            return
+        ok = rh.unprotect_single_item(out_dir, self._active_race_edid, self._active_gear_item["arma_key"])
+        self._refresh_protected_status_ui()
+        if ok:
+            self._append_log(
+                f"Unprotected {self._active_race_edid} + {self._active_gear_item['edid']} (next batch build will refit it normally).\n"
+            )
+            self.preview_qa_var.set("Item unprotected — next batch build will refit it normally.")
 
     def _run_live_preview_refit(self):
         self._tweak_after_id = None
@@ -1099,6 +1556,8 @@ class HeadgearRefitGUI(tk.Tk):
         self._refitter.offset_x = tw["offset_x"]
         self._refitter.offset_y = tw["offset_y"]
         self._refitter.offset_z = tw["offset_z"]
+        self._refitter.back_tuck = tw["back_tuck"]
+        self._refitter.eye_dist_add = tw["eye_dist_add"]
         self._refitter.scale_mult = tw["scale_mult"]
         self._refitter.snout_mult = tw["snout_mult"]
         self._refitter.clearance_add = tw["clearance_add"]
@@ -1563,16 +2022,182 @@ class HeadgearRefitGUI(tk.Tk):
             initialdir=init_d if init_d and os.path.isdir(init_d) else None,
             filetypes=[("Bethesda Plugins", "*.esp *.esm *.esl"), ("All Files", "*.*")],
         )
+        added = 0
         for p in paths:
             norm = os.path.normpath(p)
             if norm not in self._gear_esps:
                 self._gear_esps.append(norm)
                 self.gear_listbox.insert(tk.END, norm)
+                added += 1
+        if added > 0:
+            self._invalidate_catalog()
 
     def _remove_selected_gear(self):
-        for idx in reversed(self.gear_listbox.curselection()):
+        sel = self.gear_listbox.curselection()
+        if not sel:
+            return
+        for idx in reversed(sel):
             self.gear_listbox.delete(idx)
             del self._gear_esps[idx]
+        self._invalidate_catalog()
+
+    def _clear_gear_esps(self):
+        if not self._gear_esps:
+            return
+        self.gear_listbox.delete(0, tk.END)
+        self._gear_esps.clear()
+        self._invalidate_catalog()
+
+    def _scan_mods_for_headwear(self):
+        """Auto-gather installed/active mods that add new playable human headwear and show a review checklist."""
+        fo4_d = self.fo4_data_var.get().strip()
+        mo2_mods = self.mo2_mods_var.get().strip()
+        if (not mo2_mods or not os.path.isdir(mo2_mods)) and (not fo4_d or not os.path.isdir(fo4_d)):
+            messagebox.showinfo(
+                "Scan Mods for Headwear",
+                "Set a valid Fallout 4 Data folder and/or MO2 Mods folder in Section 1 first.",
+            )
+            return
+
+        self.config(cursor="wait")
+        self._append_log("Scanning mods for plugins with new playable headwear...\n")
+        self.update_idletasks()
+        try:
+            active_plugs, enabled_mods = _read_active_load_order(self._mo2_env, fo4_d)
+            # If user manually pointed mo2_mods to a different MO2 folder than detected, don't filter by stale profile
+            if mo2_mods and self._mo2_env.get("mo2_mods"):
+                if os.path.normcase(os.path.abspath(mo2_mods)) != os.path.normcase(os.path.abspath(self._mo2_env["mo2_mods"])):
+                    active_plugs, enabled_mods = None, None
+            hits, stats = rh.scan_headgear_plugins(
+                fo4_d,
+                mo2_mods=mo2_mods,
+                active_plugins=active_plugs,
+                enabled_mods=enabled_mods,
+                race_plugin_paths=self._race_esps,
+            )
+        except Exception as e:
+            self.config(cursor="")
+            messagebox.showerror("Headwear Scan Error", f"Failed to scan mods for headwear:\n{e}")
+            return
+        self.config(cursor="")
+
+        scope_note = "active load order" if active_plugs is not None else "installed mods"
+        self._append_log(
+            f"Headwear scan ({scope_note}): inspected {stats['plugins_inspected']} plugin(s) in {stats['elapsed_s']:.2f}s -> "
+            f"found {stats['hits']} mod(s) adding new headwear "
+            f"(skipped {stats['skipped_override_patches']} override-only patch/refit plugin(s)).\n"
+        )
+        if not hits:
+            messagebox.showinfo(
+                "Scan Mods for Headwear",
+                f"Inspected {stats['plugins_inspected']} plugin(s) ({scope_note}) in {stats['elapsed_s']:.2f}s.\n\n"
+                "No additional modded headwear plugins were found (override-only patches like UFO4P/ECO are skipped automatically).",
+            )
+            return
+
+        # Show clean interactive checklist dialog so users can untick race mods / specialty plugins before adding
+        dlg = tk.Toplevel(self)
+        dlg.title("Detected Modded Headwear Plugins")
+        dlg.geometry("820x480")
+        dlg.minsize(640, 340)
+        dlg.transient(self)
+        dlg.grab_set()
+
+        top_f = ttk.Frame(dlg, padding=(10, 10, 10, 4))
+        top_f.pack(fill=tk.X)
+        ttk.Label(
+            top_f,
+            text=(
+                f"Found {len(hits)} plugin(s) adding new playable headwear ({scope_note}; "
+                f"{stats['skipped_override_patches']} override-only patch(es) skipped)."
+            ),
+            font=("Segoe UI", 9, "bold"),
+        ).pack(anchor=tk.W)
+        ttk.Label(
+            top_f,
+            text="Check the plugins you want to include in refitting (race plugins are unchecked by default — review sample items below):",
+            foreground="#555555",
+        ).pack(anchor=tk.W, pady=(2, 0))
+
+        # Scrollable checklist canvas
+        mid_f = ttk.Frame(dlg, padding=(10, 4))
+        mid_f.pack(fill=tk.BOTH, expand=True)
+        canvas = tk.Canvas(mid_f, highlightthickness=1, highlightbackground="#cccccc")
+        vsb = ttk.Scrollbar(mid_f, orient=tk.VERTICAL, command=canvas.yview)
+        inner = ttk.Frame(canvas, padding=6)
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=vsb.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        def _on_wheel(ev):
+            canvas.yview_scroll(int(-1 * (ev.delta / 120)), "units")
+
+        canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", _on_wheel))
+        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+
+        existing_norm = {os.path.normcase(os.path.normpath(p)) for p in self._gear_esps}
+        row_vars: list[tuple[tk.BooleanVar, dict]] = []
+        for h in hits:
+            already = os.path.normcase(os.path.normpath(h["path"])) in existing_norm
+            default_chk = already or (not h["is_race_plugin"])
+            var = tk.BooleanVar(value=default_chk)
+            row_vars.append((var, h))
+
+            tags = []
+            if already:
+                tags.append("already added")
+            if h["is_race_plugin"]:
+                tags.append("Race Plugin")
+            tag_s = f" [{', '.join(tags)}]" if tags else ""
+            samps = ", ".join(h["sample_edids"]) if h["sample_edids"] else ""
+            lbl = (
+                f"{h['plugin']}  —  {h['new_armos']} item(s)  ({h['mod_name']}){tag_s}"
+                + (f"   e.g. {samps}" if samps else "")
+            )
+            cb = ttk.Checkbutton(inner, text=lbl, variable=var)
+            cb.pack(anchor=tk.W, pady=2)
+
+        bot_f = ttk.Frame(dlg, padding=10)
+        bot_f.pack(fill=tk.X)
+
+        def set_all(val: bool):
+            for v, _h in row_vars:
+                v.set(val)
+
+        ttk.Button(bot_f, text="Select All", command=lambda: set_all(True)).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(bot_f, text="Deselect All", command=lambda: set_all(False)).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(
+            bot_f,
+            text="Non-Race Only",
+            command=lambda: [v.set(not h["is_race_plugin"]) for v, h in row_vars],
+        ).pack(side=tk.LEFT, padx=(0, 4))
+
+        def apply_selection():
+            added = 0
+            for v, h in row_vars:
+                if not v.get():
+                    continue
+                norm = os.path.normpath(h["path"])
+                if os.path.normcase(norm) not in existing_norm:
+                    existing_norm.add(os.path.normcase(norm))
+                    self._gear_esps.append(norm)
+                    self.gear_listbox.insert(tk.END, norm)
+                    added += 1
+            if added > 0:
+                self._invalidate_catalog()
+                self._append_log(f"Added {added} modded headwear plugin(s) to Section 3.\n")
+            canvas.unbind_all("<MouseWheel>")
+            dlg.destroy()
+
+        def cancel_dlg():
+            canvas.unbind_all("<MouseWheel>")
+            dlg.destroy()
+
+        dlg.protocol("WM_DELETE_WINDOW", cancel_dlg)
+        ttk.Button(bot_f, text="Cancel", command=cancel_dlg).pack(side=tk.RIGHT, padx=(6, 0))
+        ttk.Button(bot_f, text="Add Checked Plugins", command=apply_selection).pack(side=tk.RIGHT)
 
     def _open_out_dir(self):
         d = self.out_dir_var.get().strip()
@@ -1581,6 +2206,50 @@ class HeadgearRefitGUI(tk.Tk):
             return
         if sys.platform == "win32":
             os.startfile(d)
+
+    def _collect_effective_gear_esps(self, fo4_data: str) -> list[str]:
+        gear_esps: list[str] = []
+        seen_gear: set[str] = set()
+        if self.include_vanilla_var.get() and os.path.isdir(fo4_data):
+            for esm in rh.BETHESDA_GEAR_ESMS:
+                p = os.path.normpath(os.path.join(fo4_data, esm))
+                if os.path.isfile(p) and os.path.normcase(p) not in seen_gear:
+                    seen_gear.add(os.path.normcase(p))
+                    gear_esps.append(p)
+        for ep in self._gear_esps:
+            p = os.path.normpath(ep)
+            if os.path.isfile(p) and os.path.normcase(p) not in seen_gear:
+                seen_gear.add(os.path.normcase(p))
+                gear_esps.append(p)
+        return gear_esps
+
+    def _selected_categories(self) -> set[str] | None:
+        cats = []
+        if self.cat_eyewear.get(): cats.append("eyewear")
+        if self.cat_mask.get(): cats.append("mask")
+        if self.cat_hat.get(): cats.append("hat")
+        if self.cat_helmet.get(): cats.append("full_helmet")
+        return set(cats) if len(cats) < 4 else None
+
+    def _maybe_write_mo2_meta(self, out_dir: str, patch_name: str, mo2_mods: str):
+        if mo2_mods and os.path.isdir(mo2_mods):
+            out_parent = os.path.normcase(os.path.normpath(os.path.dirname(os.path.abspath(out_dir))))
+            mo2_norm = os.path.normcase(os.path.normpath(os.path.abspath(mo2_mods)))
+            if out_parent == mo2_norm:
+                meta_p = os.path.join(out_dir, "meta.ini")
+                try:
+                    with open(meta_p, "w", encoding="utf-8") as mf:
+                        mf.write(
+                            "[General]\nmodid=0\nversion=0.1.2\ncategory=\"-1,\"\n"
+                            f"comments=AnthroCore Headgear Refits ({patch_name})\n"
+                        )
+                    mod_folder_name = os.path.basename(os.path.abspath(out_dir))
+                    self._log_queue.put((
+                        "log",
+                        f"\nMO2 mod ready! Press F5 (Refresh) in Mod Organizer 2 and enable '{mod_folder_name}'.\n",
+                    ))
+                except OSError:
+                    pass
 
     def _start_build(self):
         if self._running:
@@ -1599,21 +2268,33 @@ class HeadgearRefitGUI(tk.Tk):
             messagebox.showerror("Missing Output", "Please specify an output folder.")
             return
 
-        cats = []
-        if self.cat_eyewear.get(): cats.append("eyewear")
-        if self.cat_mask.get(): cats.append("mask")
-        if self.cat_hat.get(): cats.append("hat")
-        if self.cat_helmet.get(): cats.append("full_helmet")
-        if not cats:
+        if not (self.cat_eyewear.get() or self.cat_mask.get() or self.cat_hat.get() or self.cat_helmet.get()):
             messagebox.showerror("No Categories", "Select at least one headgear category.")
             return
 
-        gear_esps = list(self._gear_esps)
+        gear_esps = self._collect_effective_gear_esps(fo4_data)
         if not gear_esps:
-            for esm in rh.BETHESDA_GEAR_ESMS:
-                p = os.path.join(fo4_data, esm)
-                if os.path.isfile(p):
-                    gear_esps.append(p)
+            messagebox.showerror(
+                "No Headgear Sources",
+                "Check 'Include Vanilla + GOTY DLCs' or add at least one modded headgear plugin in Section 3.",
+            )
+            return
+
+        force_rebuild = self.clean_out_var.get()
+        keep_protected = True
+        if force_rebuild and os.path.isdir(out_dir):
+            prot_cnt = len(rh.load_build_cache(out_dir).get("protected_entries", {}))
+            if prot_cnt > 0:
+                ans = messagebox.askyesnocancel(
+                    "Protected Single-Item Builds Found",
+                    f"Output folder contains {prot_cnt} protected single-item build(s) from Tab 2.\n\n"
+                    "• Yes: Rebuild everything else from scratch, KEEP protected items (Recommended)\n"
+                    "• No: Wipe ALL items including protected builds\n"
+                    "• Cancel: Abort build",
+                )
+                if ans is None:
+                    return
+                keep_protected = bool(ans)
 
         race_esps = list(self._race_esps)
         roots: list[str] = []
@@ -1624,18 +2305,25 @@ class HeadgearRefitGUI(tk.Tk):
         if os.path.isdir(fo4_data) and fo4_data not in roots:
             roots.append(fo4_data)
 
-        allowed_cats = set(cats) if len(cats) < 4 else None
-        tweaks = self._current_tweaks() if self.apply_tweaks_to_batch_var.get() else None
+        allowed_cats = self._selected_categories()
+        apply_tw = self.apply_tweaks_to_batch_var.get()
+        tweaks = dict(self._global_tweaks) if apply_tw else None
+        per_race_tweaks = ({k: dict(v) for k, v in self._per_race_tweaks.items()} if (apply_tw and self._per_race_tweaks) else None)
 
         self._cancel_event.clear()
         self._running = True
         self.btn_run.config(state=tk.DISABLED)
+        if hasattr(self, "btn_build_single"):
+            self.btn_build_single.config(state=tk.DISABLED)
         self.btn_cancel.config(state=tk.NORMAL)
         self.progress.config(mode="indeterminate", value=0)
         self.progress.start(12)
         self.progress_lbl.config(text="Scanning...")
         self._append_log("\n" + "=" * 72 + "\n")
-        self._append_log(f"Starting refit for {len(race_esps)} race plugin(s) -> {out_dir}\n")
+        mode_s = "FULL REBUILD" if force_rebuild else "INCREMENTAL BUILD"
+        self._append_log(f"Starting {mode_s} for {len(race_esps)} race plugin(s) -> {out_dir}\n")
+        if per_race_tweaks:
+            self._append_log(f"Applying custom per-race tweaks for {len(per_race_tweaks)} race(s).\n")
 
         threading.Thread(
             target=self._worker,
@@ -1647,7 +2335,9 @@ class HeadgearRefitGUI(tk.Tk):
                 patch_name,
                 allowed_cats,
                 tweaks,
-                self.clean_out_var.get(),
+                per_race_tweaks,
+                force_rebuild,
+                keep_protected,
                 self.make_zip_var.get(),
                 self.mo2_mods_var.get().strip(),
             ),
@@ -1663,13 +2353,19 @@ class HeadgearRefitGUI(tk.Tk):
         patch_name: str,
         allowed_cats: set[str] | None,
         tweaks: dict | None,
-        clean_out: bool,
+        per_race_tweaks: dict[str, dict] | None,
+        force_rebuild: bool,
+        keep_protected: bool,
         make_zip: bool,
         mo2_mods: str,
     ):
         try:
-            if clean_out and os.path.isdir(out_dir):
-                shutil.rmtree(out_dir)
+            if force_rebuild and os.path.isdir(out_dir):
+                kept = rh.clear_build_output(out_dir, keep_protected=keep_protected)
+                if kept:
+                    self._log_queue.put(("log", f"Cleared batch cache (kept {kept} protected single-item override(s)).\n"))
+                else:
+                    self._log_queue.put(("log", "Cleared previous build output.\n"))
             os.makedirs(out_dir, exist_ok=True)
 
             def on_log(msg: str):
@@ -1686,31 +2382,15 @@ class HeadgearRefitGUI(tk.Tk):
                 categories=allowed_cats,
                 patch_esp_base=patch_name,
                 tweaks=tweaks,
+                per_race_tweaks=per_race_tweaks,
+                incremental=not force_rebuild,
+                respect_protected=keep_protected,
                 log_cb=on_log,
                 progress_cb=on_prog,
                 cancel_event=self._cancel_event,
             )
             self._log_queue.put(("log", "\n" + rh.format_build_summary(summary)))
-
-            # Write a clean MO2 meta.ini when outputting directly into an MO2 mods folder
-            if mo2_mods and os.path.isdir(mo2_mods):
-                out_parent = os.path.normcase(os.path.normpath(os.path.dirname(os.path.abspath(out_dir))))
-                mo2_norm = os.path.normcase(os.path.normpath(os.path.abspath(mo2_mods)))
-                if out_parent == mo2_norm:
-                    meta_p = os.path.join(out_dir, "meta.ini")
-                    try:
-                        with open(meta_p, "w", encoding="utf-8") as mf:
-                            mf.write(
-                                "[General]\nmodid=0\nversion=0.1.2\ncategory=\"-1,\"\n"
-                                f"comments=AnthroCore Headgear Refits ({patch_name})\n"
-                            )
-                        mod_folder_name = os.path.basename(os.path.abspath(out_dir))
-                        self._log_queue.put((
-                            "log",
-                            f"\nMO2 mod ready! Press F5 (Refresh) in Mod Organizer 2 and enable '{mod_folder_name}'.\n",
-                        ))
-                    except OSError:
-                        pass
+            self._maybe_write_mo2_meta(out_dir, patch_name, mo2_mods)
 
             if make_zip:
                 zip_path = os.path.join(os.path.dirname(os.path.abspath(out_dir)), f"{patch_name}.zip")
@@ -1718,6 +2398,8 @@ class HeadgearRefitGUI(tk.Tk):
                 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
                     for r, _, fs in os.walk(out_dir):
                         for fn in sorted(fs):
+                            if fn == rh.BUILD_CACHE_FILENAME:
+                                continue
                             full = os.path.join(r, fn)
                             zf.write(full, os.path.relpath(full, out_dir).replace("\\", "/"))
                 mb = os.path.getsize(zip_path) / (1024 * 1024)
@@ -1756,7 +2438,10 @@ class HeadgearRefitGUI(tk.Tk):
                     self._running = False
                     self.progress.stop()
                     self.btn_run.config(state=tk.NORMAL)
+                    if hasattr(self, "btn_build_single"):
+                        self.btn_build_single.config(state=tk.NORMAL)
                     self.btn_cancel.config(state=tk.DISABLED)
+                    self._refresh_protected_status_ui()
                     status = str(payload)
                     if status == "ok":
                         self.progress_lbl.config(text="Done")
@@ -1767,6 +2452,20 @@ class HeadgearRefitGUI(tk.Tk):
                     else:
                         self.progress_lbl.config(text="Failed")
                         messagebox.showerror("AnthroCore Headgear Refitter", f"Build failed:\n{status[6:]}")
+                elif kind == "single_done":
+                    self._running = False
+                    self.btn_run.config(state=tk.NORMAL)
+                    if hasattr(self, "btn_build_single"):
+                        self.btn_build_single.config(state=tk.NORMAL)
+                    self._refresh_protected_status_ui()
+                    st_kind, msg = str(payload).split("|", 1)
+                    if st_kind == "ok":
+                        self.preview_qa_var.set(msg)
+                        self._append_log(msg + "\n")
+                        messagebox.showinfo("Protected Single-Item Build", msg)
+                    else:
+                        self.preview_qa_var.set(f"Single build error: {msg}")
+                        messagebox.showerror("Protected Single-Item Build", f"Build failed:\n{msg}")
         except queue.Empty:
             pass
         self.after(80, self._poll_log_queue)
