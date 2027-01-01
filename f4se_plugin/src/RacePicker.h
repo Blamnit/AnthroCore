@@ -87,9 +87,7 @@ namespace AnthroCore
 			kWaitForReopenedLooksMenuClose,
 			kRestoreAfterReopenedLooksMenu,
 			kOfferSpouseCustomize,
-			kWaitForSpouseStageThenOpenLooksMenu,
 			kWaitForSpouseLooksMenuClose,
-			kRestoreAfterSpouseLooksMenu,
 			kDoneForMQ101,
 		};
 
@@ -131,7 +129,6 @@ namespace AnthroCore
 		bool _reopenedLooksMenuOpened{ false };
 		bool _needsPostOpenCameraSnap{ false };
 		bool _spouseLooksMenuOpened{ false };
-		bool _needsPostOpenSpouseSnap{ false };
 		bool _spouseAiPaused{ false };
 		bool _playerHiddenForSpouse{ false };
 		bool _wasThirdPersonBeforeSpouse{ false };

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "BodyBuildManager.h"
-#include "NifAnatomy.h"
 
 namespace AnthroCore
 {
@@ -9,7 +8,6 @@ namespace AnthroCore
 	{
 		bool enableTailPowerArmorHide{ true };
 		bool enableTailGibHide{ true };
-		bool enableTailSway{ true };
 		bool enableUnrefittedHeadgearLog{ true };
 		bool dumpDiscoveredJson{ true };
 		// MQ101 post-mirror Nate/Nora species picker (shows blocking heads-up at Mirror #1,
@@ -20,7 +18,6 @@ namespace AnthroCore
 		bool overrideBakedRaceHeights{ false };
 		bool enableRaceBodyOffsets{ false };
 		float bodyOffsetScale{ 1.0f };
-		float tailSwayAmplitudeDeg{ 3.5f };
 		std::unordered_set<std::string> excludedRaceEdids;
 	};
 
@@ -36,21 +33,11 @@ namespace AnthroCore
 		std::string headNifMale;
 		std::string eyesNifMale;
 
-		AnatomicalFingerprint anatomyFemale;
-		AnatomicalFingerprint anatomyMale;
-
 		// Auto-discovered auxiliary biped slot indices (0..31, where slotNum = 30 + idx, e.g. 28 => Slot 58)
 		std::vector<std::uint32_t> tailSlotIndices;
 
 		// Optional resolved build profile (populated for query/BodyGen; only mutates height if opted in)
 		RaceBuildProfile buildProfile;
-
-		[[nodiscard]] const AnatomicalFingerprint& BestAnatomy(bool a_isFemale) const noexcept
-		{
-			if (a_isFemale && anatomyFemale.valid) return anatomyFemale;
-			if (!a_isFemale && anatomyMale.valid) return anatomyMale;
-			return anatomyFemale.valid ? anatomyFemale : anatomyMale;
-		}
 	};
 
 	class RaceRegistry

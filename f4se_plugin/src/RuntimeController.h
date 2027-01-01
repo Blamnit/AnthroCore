@@ -35,13 +35,12 @@ namespace AnthroCore
 	private:
 		RuntimeController() = default;
 
-		void UpdateActor(RE::Actor* a_actor, float a_timeSec);
+		void UpdateActor(RE::Actor* a_actor);
 		void InspectEquippedHeadgear(RE::Actor* a_actor, const DiscoveredRace& a_race);
 
 		mutable std::mutex _mutex;
 		std::unordered_set<std::uint32_t> _manualTailHidden;
 		std::unordered_set<std::uint64_t> _loggedUnrefittedPairs;
-		float _elapsedSec{ 0.0f };
 		float _npcSweepAccum{ 0.0f };
 		bool _sinksInstalled{ false };
 	};

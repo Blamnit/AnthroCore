@@ -12,9 +12,9 @@ What this tool does deterministically:
   2. Builds dismemberment-ready Body NIFs for a race:
        - CBBE Body Reduced: zero ZeX dependency, 100% CBBE UV compatibility (existing DDS reuse!),
          full 7/25 limb dismemberment partitions, patched BGSM material strings.
-       - Fusion Girl Reduced (ZeX): auto-detects FG Lite NIFs once installed in MO2, verifies 7/25
+       - Fusion Girl Reduced (ZeX): auto-detects Fusion Girl Reduced NIFs once installed in MO2, verifies 7/25
          dismemberment segments, snaps the open neck boundary ring to 0.000mm against the race's
-         Head.nif collar seam (so FG Lite + ZeX users have zero neck gap!), and outputs a clean
+         Head.nif collar seam (so Fusion Girl Reduced + ZeX users have zero neck gap!), and outputs a clean
          drop-in FOMOD-ready body module sharing the exact same ESP!
   3. Audits Head.nif dismemberment segments & RACE BPTD/gore linkage for clean decapitation/gibbing.
 """
@@ -150,7 +150,7 @@ def audit_nif_gibbing(nif_path: str, head_nif_path: Optional[str] = None) -> dic
     return {"nif": nif_path, "shapes": shapes, "neck_seam": seam_report}
 
 
-def discover_fusion_girl_lite(mo2_root: str = MO2_MODS_ROOT) -> Optional[dict]:
+def discover_fusion_girl_reduced(mo2_root: str = MO2_MODS_ROOT) -> Optional[dict]:
     """Auto-detect Fusion Girl / Fusion Girl Reduced installation in MO2 when present."""
     if not os.path.isdir(mo2_root):
         return None
@@ -354,7 +354,7 @@ def main():
     else:
         print(f"1. CBBE Body Reduced: NOT FOUND at {cbbe_reduced}")
 
-    fg = discover_fusion_girl_lite(args.mo2_mods)
+    fg = discover_fusion_girl_reduced(args.mo2_mods)
     if fg:
         rep_fg = audit_nif_gibbing(fg["body_nif"], head_nif_path=args.head_nif or None)
         print(f"2. Fusion Girl Reduced: FOUND ({fg['mod_name']})")

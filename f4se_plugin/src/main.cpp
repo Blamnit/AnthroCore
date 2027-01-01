@@ -40,22 +40,6 @@ namespace
 		return AnthroCore::RaceRegistry::GetSingleton().FindRace(a_actor->race) != nullptr;
 	}
 
-	float Papyrus_GetSnoutLength(std::monostate, RE::Actor* a_actor)
-	{
-		if (!a_actor) return 0.0f;
-		const auto* dr = AnthroCore::RaceRegistry::GetSingleton().FindRace(a_actor->race);
-		return dr ? dr->BestAnatomy(true).snoutLengthPastEyes : 0.0f;
-	}
-
-	float Papyrus_GetEyeHeightZ(std::monostate, RE::Actor* a_actor)
-	{
-		if (!a_actor) return 3.25f;
-		const auto* dr = AnthroCore::RaceRegistry::GetSingleton().FindRace(a_actor->race);
-		if (!dr) return 3.25f;
-		const auto& fp = dr->BestAnatomy(true);
-		return 0.5f * (fp.eyeL.z + fp.eyeR.z);
-	}
-
 	std::int32_t Papyrus_GetPrimaryTailSlot(std::monostate, RE::Actor* a_actor)
 	{
 		if (!a_actor) return -1;
@@ -155,8 +139,6 @@ namespace
 		a_vm->BindNativeMethod(kScript, "IsLoaded", Papyrus_IsLoaded, true);
 		a_vm->BindNativeMethod(kScript, "GetDiscoveredRaceCount", Papyrus_GetDiscoveredRaceCount, true);
 		a_vm->BindNativeMethod(kScript, "IsAnthroActor", Papyrus_IsAnthroActor, true);
-		a_vm->BindNativeMethod(kScript, "GetSnoutLength", Papyrus_GetSnoutLength, true);
-		a_vm->BindNativeMethod(kScript, "GetEyeHeightZ", Papyrus_GetEyeHeightZ, true);
 		a_vm->BindNativeMethod(kScript, "GetPrimaryTailSlot", Papyrus_GetPrimaryTailSlot, true);
 		a_vm->BindNativeMethod(kScript, "SetTailHidden", Papyrus_SetTailHidden, true);
 		a_vm->BindNativeMethod(kScript, "IsRaceBodyOffsetsEnabled", Papyrus_IsRaceBodyOffsetsEnabled, true);

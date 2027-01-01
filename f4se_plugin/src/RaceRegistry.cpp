@@ -29,6 +29,19 @@ namespace AnthroCore
 			return std::string(a_sv.substr(b, e - b));
 		}
 
+		std::string EscapeJson(std::string_view a_sv)
+		{
+			std::string out;
+			out.reserve(a_sv.size() + 8);
+			for (char c : a_sv) {
+				if (c == '\\' || c == '"') {
+					out.push_back('\\');
+				}
+				out.push_back(c);
+			}
+			return out;
+		}
+
 		bool IsBethesdaBaseEsm(std::string_view a_pluginName)
 		{
 			const std::string low = ToLower(a_pluginName);
@@ -137,7 +150,6 @@ namespace AnthroCore
 
 			if (key == "enabletailpowerarmorhide") _config.enableTailPowerArmorHide = asBool;
 			else if (key == "enabletailgibhide") _config.enableTailGibHide = asBool;
-			else if (key == "enabletailsway") _config.enableTailSway = asBool;
 			else if (key == "enableunrefittedheadgearlog") _config.enableUnrefittedHeadgearLog = asBool;
 			else if (key == "dumpdiscoveredjson") _config.dumpDiscoveredJson = asBool;
 			else if (key == "enablemirrorspeciespicker") _config.enableMirrorSpeciesPicker = asBool;
@@ -147,10 +159,6 @@ namespace AnthroCore
 			else if (key == "bodyoffsetscale") {
 				try {
 					_config.bodyOffsetScale = std::clamp(std::stof(val), 0.0f, 2.0f);
-				} catch (...) {}
-			} else if (key == "tailswayamplitudedeg") {
-				try {
-					_config.tailSwayAmplitudeDeg = std::clamp(std::stof(val), 0.0f, 15.0f);
 				} catch (...) {}
 			} else if (key == "excluderace" && !val.empty()) {
 				_config.excludedRaceEdids.insert(ToLower(val));
@@ -245,30 +253,15 @@ namespace AnthroCore
 				}
 			}
 
-			if (customF) {
-				rec->anatomyFemale = AnalyzeHeadAndEyes(headF, eyesF);
-			}
-			if (customM) {
-				if (ToLower(headM) == ToLower(headF) && ToLower(eyesM) == ToLower(eyesF) && rec->anatomyFemale.valid) {
-					rec->anatomyMale = rec->anatomyFemale;
-				} else {
-					rec->anatomyMale = AnalyzeHeadAndEyes(headM, eyesM);
-				}
-			}
-
-			const auto& fp = rec->BestAnatomy(true);
 			F4SE::log::info(
-				"Discovered custom race [{}] {} (0x{:08X}) | eye=({:.2f},{:.2f},{:.2f}) snout+{:.2f} crownZ={:.1f} ears={} tailSlots={}",
+				"Discovered custom race [{}] {} (0x{:08X}) | customHeads=({}{}) tailSlots={} archetype={}",
 				rec->pluginName,
 				rec->edid,
 				rec->formID,
-				0.5f * (std::fabs(fp.eyeL.x) + std::fabs(fp.eyeR.x)),
-				0.5f * (fp.eyeL.y + fp.eyeR.y),
-				0.5f * (fp.eyeL.z + fp.eyeR.z),
-				fp.snoutLengthPastEyes,
-				fp.crownZ,
-				fp.hasProtrudingEars ? fmt::format("YES({}v,maxZ={:.1f})", fp.earVertCount, fp.earMaxZ) : "no",
-				rec->tailSlotIndices.size());
+				customM ? "M" : "",
+				customF ? "F" : "",
+				rec->tailSlotIndices.size(),
+				rec->buildProfile.archetype);
 
 			_byFormID.emplace(rec->formID, rec.get());
 			_races.push_back(std::move(rec));
@@ -299,18 +292,16 @@ namespace AnthroCore
 		out << "[\n";
 		for (std::size_t i = 0; i < _races.size(); ++i) {
 			const auto& r = *_races[i];
-			const auto& fp = r.BestAnatomy(true);
 			out << "  {\n";
-			out << "    \"edid\": \"" << r.edid << "\",\n";
-			out << "    \"plugin\": \"" << r.pluginName << "\",\n";
+			out << "    \"edid\": \"" << EscapeJson(r.edid) << "\",\n";
+			out << "    \"plugin\": \"" << EscapeJson(r.pluginName) << "\",\n";
 			out << "    \"form_id\": \"" << fmt::format("0x{:08X}", r.formID) << "\",\n";
-			out << "    \"eye_l\": [" << fp.eyeL.x << ", " << fp.eyeL.y << ", " << fp.eyeL.z << "],\n";
-			out << "    \"eye_r\": [" << fp.eyeR.x << ", " << fp.eyeR.y << ", " << fp.eyeR.z << "],\n";
-			out << "    \"crown_z\": " << fp.crownZ << ",\n";
-			out << "    \"snout_tip_y\": " << fp.snoutTipY << ",\n";
-			out << "    \"snout_length\": " << fp.snoutLengthPastEyes << ",\n";
-			out << "    \"has_ears\": " << (fp.hasProtrudingEars ? "true" : "false") << ",\n";
-			out << "    \"ear_max_z\": " << fp.earMaxZ << ",\n";
+			out << "    \"head_nif_female\": \"" << EscapeJson(r.headNifFemale) << "\",\n";
+			out << "    \"eyes_nif_female\": \"" << EscapeJson(r.eyesNifFemale) << "\",\n";
+			out << "    \"head_nif_male\": \"" << EscapeJson(r.headNifMale) << "\",\n";
+			out << "    \"eyes_nif_male\": \"" << EscapeJson(r.eyesNifMale) << "\",\n";
+			out << "    \"archetype\": \"" << EscapeJson(r.buildProfile.archetype) << "\",\n";
+			out << "    \"height_scale\": " << r.buildProfile.heightScale << ",\n";
 			out << "    \"tail_slots\": [";
 			for (std::size_t s = 0; s < r.tailSlotIndices.size(); ++s) {
 				if (s > 0) out << ", ";

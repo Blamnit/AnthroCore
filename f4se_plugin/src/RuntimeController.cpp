@@ -50,7 +50,6 @@ namespace AnthroCore
 		std::scoped_lock lk(_mutex);
 		_manualTailHidden.clear();
 		_loggedUnrefittedPairs.clear();
-		_elapsedSec = 0.0f;
 		_npcSweepAccum = 0.0f;
 	}
 
@@ -93,7 +92,7 @@ namespace AnthroCore
 			return RE::BSEventNotifyControl::kContinue;
 		}
 		if (auto* actor = a_event.actorDying->As<RE::Actor>()) {
-			UpdateActor(actor, _elapsedSec);
+			UpdateActor(actor);
 		}
 		return RE::BSEventNotifyControl::kContinue;
 	}
@@ -107,12 +106,11 @@ namespace AnthroCore
 			return;
 		}
 
-		_elapsedSec += a_delta;
 		_npcSweepAccum += a_delta;
 
 		// Always update player every frame for crisp PA/tail responsiveness
 		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-			UpdateActor(player, _elapsedSec);
+			UpdateActor(player);
 		}
 
 		// Sweep nearby high-process anthro NPCs at ~10 Hz (zero frame-time cost)
@@ -122,14 +120,14 @@ namespace AnthroCore
 				for (const auto& handle : pl->highActorHandles) {
 					auto ptr = handle.get();
 					if (auto* actor = ptr.get()) {
-						UpdateActor(actor, _elapsedSec);
+						UpdateActor(actor);
 					}
 				}
 			}
 		}
 	}
 
-	void RuntimeController::UpdateActor(RE::Actor* a_actor, float a_timeSec)
+	void RuntimeController::UpdateActor(RE::Actor* a_actor)
 	{
 		if (!a_actor || !a_actor->biped) {
 			return;
@@ -178,7 +176,6 @@ namespace AnthroCore
 				node->SetAppCulled(shouldHide);
 			}
 		}
-		(void)a_timeSec;
 	}
 
 	void RuntimeController::InspectEquippedHeadgear(RE::Actor* a_actor, const DiscoveredRace& a_race)

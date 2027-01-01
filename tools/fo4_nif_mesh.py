@@ -4,7 +4,6 @@ Fallout 4 (20.2.0.7 / UV 12 / BS 130) NIF Mesh Reader & Writer.
 Handles BSTriShape and BSSubIndexTriShape (skinned & unskinned),
 BSSkin::Instance, BSSkin::BoneData, NiNode transforms, and material string swaps.
 """
-import json
 import math
 import os
 import struct
@@ -27,10 +26,6 @@ VF_LANDDATA  = 1 << 7   # 0x080
 VF_EYEDATA   = 1 << 8   # 0x100
 VF_INSTANCE  = 1 << 9   # 0x200
 VF_FULLPREC  = 1 << 10  # 0x400
-
-
-def half_to_float(h: int) -> float:
-    return struct.unpack("<e", struct.pack("<H", h))[0]
 
 
 def float_to_half(f: float) -> int:
@@ -378,43 +373,6 @@ def rebuild_trishape_block(ts: dict, new_verts: list, new_uvs: list = None,
 
     out = bytes(hdr) + struct.pack("<QIHI", ts["vdesc"], len(tris), len(verts), data_size) + bytes(vbuf) + bytes(tbuf) + tail
     return out
-
-
-def export_nif_to_json(nif_path: str, json_path: str):
-    nf = NifFile(open(nif_path, "rb").read())
-    shapes = []
-    for i in range(nf.num_blocks):
-        if "TriShape" in nf.block_type(i):
-            ts = parse_trishape(nf, i)
-            skin_info = parse_skin_instance(nf, ts["skin"]) if ts["skin"] >= 0 else None
-            shapes.append({
-                "idx": i,
-                "name": ts["name"],
-                "type": ts["type"],
-                "verts": ts["verts"],
-                "uvs": ts["uvs"],
-                "normals": ts["normals"],
-                "tris": ts["tris"],
-                "weights": ts["weights"],
-                "bone_indices": ts["bone_indices"],
-                "bone_names": skin_info["bone_names"] if skin_info else [],
-                "bsphere": ts["bsphere"],
-                "vflags": ts["vflags"],
-            })
-    # Also export NiNode bone world transforms
-    nodes = {}
-    for i in range(nf.num_blocks):
-        if nf.block_type(i) in ("NiNode", "BSFadeNode"):
-            nd = nf.parse_ninode(i)
-            nodes[nd["name"]] = {
-                "idx": i,
-                "translation": nd["translation"],
-                "rotation": nd["rotation"],
-                "scale": nd["scale"],
-                "children": nd["children"],
-            }
-    with open(json_path, "w") as f:
-        json.dump({"nif": nif_path, "shapes": shapes, "nodes": nodes}, f)
 
 
 if __name__ == "__main__":

@@ -130,6 +130,35 @@ namespace AnthroCore
 			}
 		}
 
+		// Snaps an actor onto a_pos/a_yaw, stops locomotion, zeroes walk-cycle Speed, and
+		// invokes ActionInstantInitializeToBaseState so they hold a clean regular stand (MT_Idle).
+		void PlantActorInRegularStand(RE::Actor* a_actor, const RE::NiPoint3& a_pos, float a_yaw)
+		{
+			if (!a_actor) {
+				return;
+			}
+			a_actor->SetPosition(a_pos, true);
+			a_actor->SetAngleOnReference(RE::NiPoint3{ 0.0f, 0.0f, a_yaw });
+			StopActorMovingNative(a_actor, 1.0f);
+			a_actor->SetGraphVariableFloat("Speed", 0.0f);
+			a_actor->SetGraphVariableFloat("SpeedSampled", 0.0f);
+			a_actor->NotifyAnimationGraphImpl("IdleStopInstant");
+			InitializeToIdleAnimationNative(a_actor, true);
+		}
+
+		void ResetThirdPersonCameraState(RE::ThirdPersonState* a_tp)
+		{
+			if (!a_tp) {
+				return;
+			}
+			a_tp->animatorMode = false;
+			a_tp->freeRotationEnabled = false;
+			a_tp->SetFreeRotationMode(false, true);
+			a_tp->freeRotation = RE::NiPoint2{ 0.0f, 0.0f };
+			a_tp->targetZoomOffset = 0.0f;
+			a_tp->currentZoomOffset = 0.0f;
+		}
+
 		// Native Fallout 4 LooksMenuUtils::ShowLooksMenu(target, mode, femaleSpouse, maleSpouse, vendor)
 		// (1.10.163.0 RVA 0x0B42C40 -> Address Library REL::ID(411372)).
 		// mode == 1 opens full character customization without the MQ101 Change Sex button.
@@ -456,6 +485,7 @@ namespace AnthroCore
 				a_npc->numHeadParts = writeIdx;
 
 				std::string afterList;
+				bool changed = (writeIdx != origCount);
 				for (std::int8_t i = 0; i < writeIdx; ++i) {
 					if (auto* hp = a_npc->headParts[i]) {
 						if (!afterList.empty()) afterList += ", ";
@@ -464,11 +494,13 @@ namespace AnthroCore
 							static_cast<int>(hp->type.underlying()));
 					}
 				}
-				F4SE::log::info(
-					"Aligned headParts for 0x{:08X} -> {}: [{}] => [{}]",
-					a_npc->GetFormID(),
-					a_race->formEditorID.c_str() ? a_race->formEditorID.c_str() : "?",
-					beforeList, afterList);
+				if (changed || beforeList.find(",ex=1)") != std::string::npos || beforeList != afterList) {
+					F4SE::log::info(
+						"Aligned headParts for 0x{:08X} -> {}: [{}] => [{}]",
+						a_npc->GetFormID(),
+						a_race->formEditorID.c_str() ? a_race->formEditorID.c_str() : "?",
+						beforeList, afterList);
+				}
 			}
 
 			// Clear any engine AlternateHeadPartList entry created by TESNPC::SwitchRace or
@@ -743,7 +775,6 @@ namespace AnthroCore
 			_reopenedLooksMenuOpened = false;
 			_needsPostOpenCameraSnap = false;
 			_spouseLooksMenuOpened = false;
-			_needsPostOpenSpouseSnap = false;
 			_spouseAiPaused = false;
 			_playerHiddenForSpouse = false;
 			_wasThirdPersonBeforeSpouse = false;
@@ -1007,7 +1038,6 @@ namespace AnthroCore
 					queueSpouseEnforce = true;
 				} else if (_spouseLooksMenuOpened) {
 					_spouseLooksMenuOpened = false;
-					_needsPostOpenSpouseSnap = false;
 					_stage = Stage::kDoneForMQ101;
 					queueSpouseRestore = true;
 				}
@@ -1207,49 +1237,6 @@ namespace AnthroCore
 						}
 					};
 				}
-			} else if (_stage == Stage::kWaitForSpouseStageThenOpenLooksMenu) {
-				_delayTimer -= a_delta;
-				if (_delayTimer <= 0.0f) {
-					const std::uint32_t spouseID = _spouseActorFormID;
-					_stage = Stage::kWaitForSpouseLooksMenuClose;
-					_spouseLooksMenuOpened = false;
-					_needsPostOpenSpouseSnap = false;
-					_delayTimer = 5.0f;
-					action = [this, spouseID]() {
-						auto* spouse = (spouseID != 0) ? RE::TESForm::GetFormByID<RE::Actor>(spouseID) : nullptr;
-						if (!spouse) {
-							F4SE::log::warn("Spouse actor 0x{:08X} unavailable when opening LooksMenu; restoring", spouseID);
-							RestoreAfterSpouseLooksMenu();
-							std::scoped_lock lk2(_mutex);
-							_stage = Stage::kDoneForMQ101;
-							return;
-						}
-						if (_selectedSpouseRace) {
-							VerifyNpcHeadPartsForRace(spouse, _selectedSpouseRace, "pre-SpouseLooksMenu");
-						}
-						F4SE::log::info("Opening Spouse LooksMenu natively on 0x{:08X} (mode=1)", spouseID);
-						ShowLooksMenuNative(spouse, 1u);
-					};
-				}
-			} else if (_stage == Stage::kWaitForSpouseLooksMenuClose) {
-				if (_spouseLooksMenuOpened && _needsPostOpenSpouseSnap) {
-					_needsPostOpenSpouseSnap = false;
-					action = [this]() { EnforceSpouseLooksMenuView(); };
-				} else if (!_spouseLooksMenuOpened) {
-					// Safety fallback: if Spouse LooksMenu never opened within 5s,
-					// restore spouse position/AI and player camera/controls anyway.
-					_delayTimer -= a_delta;
-					if (_delayTimer <= 0.0f) {
-						_stage = Stage::kRestoreAfterSpouseLooksMenu;
-						_delayTimer = 0.0f;
-					}
-				}
-			} else if (_stage == Stage::kRestoreAfterSpouseLooksMenu) {
-				_delayTimer -= a_delta;
-				if (_delayTimer <= 0.0f) {
-					_stage = Stage::kDoneForMQ101;
-					action = [this]() { RestoreAfterSpouseLooksMenu(); };
-				}
 			}
 		}
 
@@ -1266,18 +1253,6 @@ namespace AnthroCore
 		}
 		if (updatePlayerBodySwing) {
 			UpdatePlayerBodyCameraSwing(a_delta);
-		}
-
-		// Keep FreeCameraState pinned like a tripod while staging or editing the Spouse in LooksMenu
-		// so WASD/mouse input inside LooksMenu never drifts the camera off Nate/Nora.
-		bool pinFreeCam = false;
-		{
-			std::scoped_lock lk(_mutex);
-			pinFreeCam = (_stage == Stage::kWaitForSpouseStageThenOpenLooksMenu ||
-						  _stage == Stage::kWaitForSpouseLooksMenuClose);
-		}
-		if (pinFreeCam) {
-			PinSpouseFreeCamera();
 		}
 
 		TickRaceIntegrityWatchdog(a_delta);
@@ -2050,12 +2025,7 @@ namespace AnthroCore
 		// Release animator/free-rotation mode on 3rd-person camera so normal movement/look/POV resumes cleanly
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 			if (auto tp = cam->GetState<RE::ThirdPersonState>()) {
-				tp->animatorMode = false;
-				tp->freeRotationEnabled = false;
-				tp->SetFreeRotationMode(false, true);
-				tp->freeRotation = RE::NiPoint2{ 0.0f, 0.0f };
-				tp->targetZoomOffset = 0.0f;
-				tp->currentZoomOffset = 0.0f;
+				ResetThirdPersonCameraState(tp.get());
 			}
 		}
 
@@ -2220,9 +2190,7 @@ namespace AnthroCore
 			_playerHiddenForSpouse = true;
 			_transitionInputLocked = false;
 			_spouseLooksMenuOpened = false;
-			_needsPostOpenSpouseSnap = false;
 			_stage = Stage::kWaitForSpouseLooksMenuClose;
-			_delayTimer = 5.0f;
 		}
 
 		// Park Player 90u behind Spouse (clear even when Spouse steps 38u back on Body tab,
@@ -2360,12 +2328,7 @@ namespace AnthroCore
 		}
 		const float targetCamYaw = Wrap2Pi(std::atan2(targetSpousePos.x - targetCamPos.x, targetSpousePos.y - targetCamPos.y));
 
-		spouse->SetPosition(targetSpousePos, true);
-		spouse->SetAngleOnReference(RE::NiPoint3{ 0.0f, 0.0f, targetSpouseYaw });
-		StopActorMovingNative(spouse, 1.0f);
-		spouse->SetGraphVariableFloat("Speed", 0.0f);
-		spouse->SetGraphVariableFloat("SpeedSampled", 0.0f);
-		InitializeToIdleAnimationNative(spouse, true);
+		PlantActorInRegularStand(spouse, targetSpousePos, targetSpouseYaw);
 
 		{
 			std::scoped_lock lk(_mutex);
@@ -2403,13 +2366,7 @@ namespace AnthroCore
 				baseYaw = _spouseBaseYaw;
 			}
 			// Re-plant spouse squarely on baseSpot and snap into a clean regular standing idle
-			spouse->SetPosition(baseSpot, true);
-			spouse->SetAngleOnReference(RE::NiPoint3{ 0.0f, 0.0f, baseYaw });
-			StopActorMovingNative(spouse, 1.0f);
-			spouse->SetGraphVariableFloat("Speed", 0.0f);
-			spouse->SetGraphVariableFloat("SpeedSampled", 0.0f);
-			spouse->NotifyAnimationGraphImpl("IdleStopInstant");
-			InitializeToIdleAnimationNative(spouse, true);
+			PlantActorInRegularStand(spouse, baseSpot, baseYaw);
 		}
 		if (cam) {
 			if (!cam->currentState || cam->currentState->id != RE::CameraStates::kFree) {
@@ -2459,7 +2416,6 @@ namespace AnthroCore
 			_spouseAiPaused = false;
 			_playerHiddenForSpouse = false;
 			_spouseLooksMenuOpened = false;
-			_needsPostOpenSpouseSnap = false;
 			_transitionInputLocked = false;
 			_savedSpouseAnimFlavor = nullptr;
 		}
@@ -2495,12 +2451,7 @@ namespace AnthroCore
 			cam->heading = savedPlayerYaw;
 			if (restoreThirdPerson) {
 				if (auto tp = cam->GetState<RE::ThirdPersonState>()) {
-					tp->animatorMode = false;
-					tp->freeRotationEnabled = false;
-					tp->SetFreeRotationMode(false, true);
-					tp->freeRotation = RE::NiPoint2{ 0.0f, 0.0f };
-					tp->targetZoomOffset = 0.0f;
-					tp->currentZoomOffset = 0.0f;
+					ResetThirdPersonCameraState(tp.get());
 					cam->SetState(tp.get());
 				}
 			} else if (auto fp = cam->GetState(RE::CameraStates::kFirstPerson)) {
