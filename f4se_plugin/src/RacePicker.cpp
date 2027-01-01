@@ -296,7 +296,18 @@ namespace AnthroCore
 					_reopenLooksMenuAfterSwap = true;
 					action = [this]() { ShowSpeciesPage(false, 0); };
 				}
-			} else if (_stage == Stage::kWaitFor3DReloadThenReopenLooksMenu) {
+			} else if (_stage == Stage::kWaitFor3DReloadThenReframeCamera) {
+				_delayTimer -= a_delta;
+				if (_delayTimer <= 0.0f) {
+					if (_reopenLooksMenuAfterSwap) {
+						_stage = Stage::kWaitForCameraSettleThenReopenLooksMenu;
+						_delayTimer = 0.25f;
+						action = [this]() { ReframePlayerAndCameraForLooksMenu(); };
+					} else {
+						_stage = _standaloneMode ? Stage::kIdle : Stage::kDoneForMQ101;
+					}
+				}
+			} else if (_stage == Stage::kWaitForCameraSettleThenReopenLooksMenu) {
 				_delayTimer -= a_delta;
 				if (_delayTimer <= 0.0f) {
 					_stage = _standaloneMode ? Stage::kIdle : Stage::kDoneForMQ101;
@@ -536,7 +547,52 @@ namespace AnthroCore
 		}
 
 		std::scoped_lock lk(_mutex);
-		_stage = Stage::kWaitFor3DReloadThenReopenLooksMenu;
+		_stage = Stage::kWaitFor3DReloadThenReframeCamera;
 		_delayTimer = 0.35f;
+	}
+
+	void RacePicker::ReframePlayerAndCameraForLooksMenu()
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player) {
+			return;
+		}
+
+		// In MQ101 right after Mirror #1 closes, the player is nose-to-glass against the
+		// bathroom mirror in 1st person. Step ~70 units backwards (staying facing the bright
+		// CharGen mirror lights) so the 3rd-person LooksMenu camera has unobstructed room in
+		// front of the player's face!
+		if (!_standaloneMode) {
+			const float yaw = player->data.angle.z;
+			const RE::NiPoint3 oldPos = player->data.location;
+			RE::NiPoint3 newPos = oldPos;
+			constexpr float kStepBackUnits = 70.0f;
+			newPos.x -= std::sin(yaw) * kStepBackUnits;
+			newPos.y -= std::cos(yaw) * kStepBackUnits;
+
+			player->SetPosition(newPos, true);
+			player->SetAngleOnReference(RE::NiPoint3{ 0.0f, 0.0f, yaw });
+			F4SE::log::info(
+				"Stepped player back {:.1f}u from mirror: ({:.1f},{:.1f},{:.1f}) -> ({:.1f},{:.1f},{:.1f}) yaw={:.2f}",
+				kStepBackUnits, oldPos.x, oldPos.y, oldPos.z, newPos.x, newPos.y, newPos.z, yaw);
+		}
+
+		// Force PlayerCamera cleanly out of 1st person into 3rd person, orbiting directly in front
+		// of the player's face so LooksMenu frames the head & shoulders cleanly.
+		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+			auto tp = cam->GetState<RE::ThirdPersonState>();
+			if (tp) {
+				cam->SetState(tp.get());
+				tp->show3rdPersonModel = true;
+				tp->SetFreeRotationMode(true, false);
+				tp->freeRotation = RE::NiPoint2{ 3.14159265f, 0.0f };
+				tp->targetYaw = 0.0f;
+				tp->currentYaw = 0.0f;
+				tp->targetZoomOffset = -0.35f;
+				tp->currentZoomOffset = -0.35f;
+				tp->cameraHeightAdjust = 0.0f;
+				F4SE::log::info("Switched PlayerCamera to k3rdPerson front-facing framing before LooksMenu");
+			}
+		}
 	}
 }

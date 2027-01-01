@@ -29,6 +29,14 @@ namespace AnthroCore
 			return std::string(a_sv.substr(b, e - b));
 		}
 
+		bool IsBethesdaBaseEsm(std::string_view a_pluginName)
+		{
+			const std::string low = ToLower(a_pluginName);
+			return low == "fallout4.esm" || low == "dlcrobot.esm" ||
+				   low == "dlcworkshop01.esm" || low == "dlcworkshop02.esm" || low == "dlcworkshop03.esm" ||
+				   low == "dlccoast.esm" || low == "dlcnukaworld.esm";
+		}
+
 		bool IsVanillaHeadStem(std::string_view a_modelPath)
 		{
 			if (a_modelPath.empty()) return true;
@@ -180,6 +188,7 @@ namespace AnthroCore
 				pluginName = file->filename;
 			}
 			if (edidL.find("child") != std::string::npos) continue;
+			if (IsBethesdaBaseEsm(pluginName)) continue;
 			if (AuthorOptOut::IsOptedOut(pluginName, edid)) continue;
 			if (_config.excludedRaceEdids.contains(edidL)) continue;
 
@@ -246,6 +255,13 @@ namespace AnthroCore
 			_byFormID.emplace(rec->formID, rec.get());
 			_races.push_back(std::move(rec));
 		}
+
+		// Sort alphabetically by display name so the Race Picker is clean and predictable
+		std::sort(_races.begin(), _races.end(), [](const auto& a, const auto& b) {
+			const char* na = (a->race && a->race->GetFullName() && a->race->GetFullName()[0]) ? a->race->GetFullName() : a->edid.c_str();
+			const char* nb = (b->race && b->race->GetFullName() && b->race->GetFullName()[0]) ? b->race->GetFullName() : b->edid.c_str();
+			return ToLower(na) < ToLower(nb);
+		});
 
 		F4SE::log::info("Zero-config discovery complete: {} custom playable anthro race(s)", _races.size());
 

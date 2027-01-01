@@ -43,6 +43,7 @@
 #include "RE/Bethesda/ProcessLists.h"
 #include "RE/Bethesda/TESBoundAnimObjects.h"
 #include "RE/Bethesda/TESBoundObjects.h"
+#include "RE/Bethesda/TESCamera.h"
 #include "RE/Bethesda/TESObjectREFRs.h"
 #include "RE/Bethesda/TESDataHandler.h"
 #include "RE/Bethesda/TESRace.h"

@@ -43,7 +43,8 @@ namespace AnthroCore
 			kWaitAfterMirrorClose,
 			kPickPlayerSpecies,
 			kPickSpouseSpecies,
-			kWaitFor3DReloadThenReopenLooksMenu,
+			kWaitFor3DReloadThenReframeCamera,
+			kWaitForCameraSettleThenReopenLooksMenu,
 			kDoneForMQ101,
 		};
 
@@ -54,6 +55,7 @@ namespace AnthroCore
 		void ShowMQ101MirrorHeadsUp();
 		void ShowSpeciesPage(bool a_forSpouse, std::size_t a_pageIdx);
 		void ApplyChosenSpecies();
+		void ReframePlayerAndCameraForLooksMenu();
 		void ApplyRaceToActor(RE::Actor* a_actor, RE::TESRace* a_targetRace, bool a_isPlayer);
 		[[nodiscard]] RE::Actor* FindLiveMQ101Spouse(bool a_playerIsFemale) const;
 
