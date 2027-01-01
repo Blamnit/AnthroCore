@@ -3,7 +3,10 @@ f4se_plugin/build/
 build/
 out/
 dist/
+releases/
 *.dll
+*.exe
+*.zip
 *.pdb
 *.lib
 *.exp

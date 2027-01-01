@@ -563,35 +563,58 @@ namespace AnthroCore
 
 				const std::uint32_t newSlots = arma->BGSBipedObjectForm::GetFilledSlots();
 				bool alreadyLinked = false;
-				bool hasExistingRaceRefit = false;
 				std::int8_t maxHumanPrio[2] = { 0, 0 };
 
-				for (const auto& existing : armo->modelArray) {
-					const auto* ea = existing.armorAddon;
+				// Collect all races targeted by this injected ARMA (primary + additionalRaces)
+				std::vector<const RE::TESRace*> targetRaces;
+				targetRaces.push_back(arma->formRace);
+				for (const auto* ar : arma->additionalRaces) {
+					if (ar) targetRaces.push_back(ar);
+				}
+				std::vector<bool> raceCovered(targetRaces.size(), false);
+
+				// Track the first HumanRace-targeting ARMA in modelArray.
+				// Fallout 4's engine iterates ARMO::modelArray top-to-bottom and returns the first
+				// matching ARMA; for races using HumanRace as armorParentRace, custom-race ARMAs
+				// MUST sit above the HumanRace ARMA (while staying below any pre-existing hand-crafted
+				// custom-race ARMAs already at the top of modelArray).
+				std::uint32_t insertIdx = armo->modelArray.size();
+
+				for (std::uint32_t idx = 0; idx < armo->modelArray.size(); ++idx) {
+					const auto* ea = armo->modelArray[idx].armorAddon;
 					if (!ea) continue;
 					if (ea == arma) {
 						alreadyLinked = true;
 						break;
 					}
+					const bool targetsHuman = armaTargetsRace(ea, _humanRace);
+					if (targetsHuman && insertIdx == armo->modelArray.size()) {
+						insertIdx = idx;
+					}
+
 					const std::uint32_t eaSlots = ea->BGSBipedObjectForm::GetFilledSlots();
 					if ((eaSlots & newSlots) == 0) continue;
 
-					if (ea->formRace == _humanRace) {
+					if (targetsHuman) {
 						maxHumanPrio[0] = std::max(maxHumanPrio[0], ea->data.priorities[0]);
 						maxHumanPrio[1] = std::max(maxHumanPrio[1], ea->data.priorities[1]);
-					} else if (armaTargetsRace(ea, arma->formRace)) {
-						// Author or another mod already ships a dedicated ARMA for this race on these slots
-						hasExistingRaceRefit = true;
+					} else {
+						for (std::size_t ri = 0; ri < targetRaces.size(); ++ri) {
+							if (!raceCovered[ri] && armaTargetsRace(ea, targetRaces[ri])) {
+								raceCovered[ri] = true;
+							}
+						}
 					}
 				}
 
-				if (alreadyLinked || hasExistingRaceRefit) {
+				const bool allRacesAlreadyCovered = std::all_of(
+					raceCovered.begin(), raceCovered.end(), [](bool c) { return c; });
+				if (alreadyLinked || allRacesAlreadyCovered) {
 					++skippedCount;
 					continue;
 				}
 
-				// Guarantee strictly higher priority than HumanRace's ARMA so BipedAnim::SetBipedPart
-				// unconditionally selects our refitted mesh over HumanRace even when textureCount == 0.
+				// Guarantee strictly higher priority than HumanRace's ARMA as well
 				for (int s = 0; s < 2; ++s) {
 					const std::int8_t needed = (maxHumanPrio[s] < 127)
 						? static_cast<std::int8_t>(maxHumanPrio[s] + 1)
@@ -605,6 +628,12 @@ namespace AnthroCore
 				entry.index = indx;
 				entry.armorAddon = arma;
 				armo->modelArray.push_back(entry);
+				if (insertIdx + 1 < armo->modelArray.size()) {
+					for (std::uint32_t j = armo->modelArray.size() - 1; j > insertIdx; --j) {
+						armo->modelArray[j] = armo->modelArray[j - 1];
+					}
+					armo->modelArray[insertIdx] = entry;
+				}
 
 				++linkedCount;
 				touchedArmos.insert(armo->GetFormID());

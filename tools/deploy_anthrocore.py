@@ -12,6 +12,7 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DLL_SRC = os.path.join(ROOT, "f4se_plugin", "build", "AnthroCore.dll")
+EXE_SRC = os.path.join(ROOT, "releases", "AnthroCore_HeadgearRefitter.exe")
 INI_SRC = os.path.join(ROOT, "f4se_plugin", "AnthroCore.ini")
 SCRIPTS_SRC = os.path.join(ROOT, "scripts")
 README_SRC = os.path.join(ROOT, "README.md")
@@ -33,6 +34,10 @@ def deploy(include_ini: bool, headgear_dir: str, mo2_dst: str, zip_path: str):
         shutil.copy2(INI_SRC, os.path.join(cfg_dir, "AnthroCore.ini"))
     if os.path.isdir(SCRIPTS_SRC):
         shutil.copytree(SCRIPTS_SRC, os.path.join(stage, "Scripts"), dirs_exist_ok=True)
+    if os.path.isfile(EXE_SRC):
+        tools_dst = os.path.join(stage, "Tools")
+        os.makedirs(tools_dst, exist_ok=True)
+        shutil.copy2(EXE_SRC, os.path.join(tools_dst, "AnthroCore_HeadgearRefitter.exe"))
     if os.path.isfile(README_SRC):
         shutil.copy2(README_SRC, os.path.join(stage, "README.md"))
 
@@ -51,7 +56,7 @@ def deploy(include_ini: bool, headgear_dir: str, mo2_dst: str, zip_path: str):
         shutil.copytree(stage, mo2_dst)
         with open(os.path.join(mo2_dst, "meta.ini"), "w", encoding="utf-8") as f:
             f.write(
-                "[General]\nmodid=0\nversion=0.1.0\ncategory=\"-1,\"\n"
+                "[General]\nmodid=0\nversion=0.1.2\ncategory=\"-1,\"\n"
                 "comments=AnthroCore — Race-Agnostic Fallout 4 Anthro Runtime & Headgear Framework\n"
             )
         print(f"Deployed MO2 mod -> {mo2_dst}")

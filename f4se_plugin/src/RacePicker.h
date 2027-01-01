@@ -52,7 +52,7 @@ namespace AnthroCore
 
 		void InstallSink();
 		void CheckForConflictingPlayerEsps();
-		void ResetSessionState();
+		void ResetSessionState(bool a_isNewGame = false);
 		void UpdateOnMainThread(float a_delta);
 
 		// F4SE Cosave (.f4se) serialization callbacks so chosen species survive save/reload,
@@ -80,6 +80,7 @@ namespace AnthroCore
 		{
 			kIdle = 0,
 			kWaitAfterMirrorClose,
+			kWaitForAltStartSettle,
 			kPickPlayerSpecies,
 			kPickSpouseSpecies,
 			kWaitFor3DReloadThenReframeCamera,
@@ -96,6 +97,8 @@ namespace AnthroCore
 		[[nodiscard]] bool IsInMQ101MirrorWindow() const;
 		void ShowConflictWarningIfNeeded();
 		void ShowMQ101MirrorHeadsUp();
+		void ShowAltStartHeadsUp();
+		void ShowAltStartPickerPrompt();
 		void ShowSpeciesPage(bool a_forSpouse, std::size_t a_pageIdx, bool a_forceFallbackPaging = false);
 		void ApplyChosenSpecies();
 		void ReframePlayerAndCameraForLooksMenu();
@@ -122,6 +125,10 @@ namespace AnthroCore
 		float _bodyCamBlend{ 0.0f };
 		bool _headsUpShownThisSession{ false };
 		bool _userSkippedMQ101{ false };
+		bool _isFreshNewGame{ false };
+		bool _altStartHeadsUpShown{ false };
+		bool _altStartSkipped{ false };
+		bool _altStartWaitExitSanctuary{ false };
 		bool _pickerDisabledForLaunch{ false };
 		bool _conflictWarningShown{ false };
 		bool _standaloneMode{ false };

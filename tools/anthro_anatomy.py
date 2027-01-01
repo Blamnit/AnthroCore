@@ -447,18 +447,18 @@ def segment_head_anatomy(
     eye_z = 0.5 * (eye_l[2] + eye_r[2])
     eye_abs_x = 0.5 * (abs(eye_l[0]) + abs(eye_r[0]))
 
-    # 2. Midline cranium dome (strictly near X=0 so ears never pollute crown/back measurements!)
-    crown_m = (np.abs(head_v[:, 0]) < 2.2) & (head_v[:, 1] > -5.0) & (head_v[:, 1] < 4.5) & (head_v[:, 2] > eye_z)
-    crown_z = float(np.percentile(head_v[crown_m, 2], 99)) if np.any(crown_m) else float(np.percentile(head_v[:, 2], 95))
+    # 2. Midline cranium dome (strictly along sagittal midline |X|<0.95 so close-set tall
+    #    bunny/jackal ears never pollute crown_z!)
+    crown_m = (np.abs(head_v[:, 0]) < 0.95) & (head_v[:, 1] > -4.5) & (head_v[:, 1] < 4.0) & (head_v[:, 2] > eye_z)
+    if int(np.sum(crown_m)) < 6:
+        crown_m = (np.abs(head_v[:, 0]) < 1.8) & (head_v[:, 1] > -5.0) & (head_v[:, 1] < 4.5) & (head_v[:, 2] > eye_z)
+    crown_z = float(np.percentile(head_v[crown_m, 2], 95)) if np.any(crown_m) else float(np.percentile(head_v[:, 2], 95))
 
     back_m = (np.abs(head_v[:, 0]) < 3.0) & (head_v[:, 2] > 0.0) & (head_v[:, 2] < crown_z)
     back_y = float(np.percentile(head_v[back_m, 1], 1)) if np.any(back_m) else float(head_v[:, 1].min())
 
     fore_m = (np.abs(head_v[:, 0]) < 2.0) & (head_v[:, 2] >= eye_z + 2.2) & (head_v[:, 2] < crown_z - 0.5) & (head_v[:, 1] > 0.0)
     forehead_y = float(np.percentile(head_v[fore_m, 1], 95)) if np.any(fore_m) else eye_y - 0.5
-
-    side_m = (head_v[:, 1] > -2.5) & (head_v[:, 1] < eye_y) & (head_v[:, 2] > eye_z - 5.5) & (head_v[:, 2] < eye_z + 2.2)
-    cheek_half_w = float(np.percentile(np.abs(head_v[side_m, 0]), 99)) if np.any(side_m) else float(np.percentile(np.abs(head_v[:, 0]), 95))
 
     neck_min_z = float(head_v[:, 2].min())
 
@@ -478,26 +478,28 @@ def segment_head_anatomy(
         snout_half_w = 2.0
     snout_len = max(0.0, snout_tip_y - eye_y)
 
-    # 4. Cranial-ellipsoid subtraction for bilateral protruding ears
-    # Fit an ellipsoid covering the skull dome (between back_y..forehead_y, eye_z..crown_z, width ~ min(cheek_half_w, 6.4))
+    # 4. Cranial-ellipsoid subtraction for bilateral protruding ears (upright AND side-drooping!)
     cy = 0.5 * (back_y + min(forehead_y, eye_y - 0.2))
     ry = max(0.5 * (min(forehead_y, eye_y - 0.2) - back_y) + 0.9, 6.2)
     cz = 0.5 * (eye_z - 1.0 + crown_z)
     rz = max(0.5 * (crown_z - (eye_z - 1.0)) + 0.35, 5.2)
     # Estimate cranial temple half-width just above eyes (excludes cheek fluff & protruding ears)
     temple_m = (head_v[:, 1] > back_y + 1.5) & (head_v[:, 1] < eye_y - 1.0) & (head_v[:, 2] > eye_z + 0.5) & (head_v[:, 2] < crown_z - 1.0)
-    rx = float(np.percentile(np.abs(head_v[temple_m, 0]), 75)) + 0.85 if np.any(temple_m) else 5.8
-    rx = float(np.clip(rx, 4.8, 6.8))
+    rx = float(np.percentile(np.abs(head_v[temple_m, 0]), 70)) + 0.45 if np.any(temple_m) else 5.6
+    rx = float(np.clip(rx, 4.8, 6.2))
 
     ellip_d2 = ((head_v[:, 0] / rx) ** 2) + (((head_v[:, 1] - cy) / ry) ** 2) + (((head_v[:, 2] - cz) / rz) ** 2)
-    # Ears sit above/beside the cranium (behind the eye plane, above eye_z + 0.8, outside cranial ellipsoid)
-    # Also catch tall top-set ears rising cleanly above crown_z even closer to midline (|X| > 1.2)
+    # Detect:
+    #  (a) standard upright/angled ears above eye_z + 1.2 outside cranial ellipsoid
+    #  (b) tall top-set ears rising above crown_z + 0.45 even near midline (|X| > 0.9)
+    #  (c) wide side-set / drooping ears behind the temples (Y < eye_y - 2.2, Z > eye_z - 1.5, |X| > rx + 1.0)
     is_ear = (
         (head_v[:, 1] < eye_y + 0.8)
         & (head_v[:, 1] > back_y - 3.5)
         & (
-            ((head_v[:, 2] > eye_z + 1.2) & (np.abs(head_v[:, 0]) > 2.8) & (ellip_d2 > 1.08))
-            | ((head_v[:, 2] > crown_z + 0.55) & (np.abs(head_v[:, 0]) > 1.0))
+            ((head_v[:, 2] > eye_z + 1.2) & (np.abs(head_v[:, 0]) > 2.4) & (ellip_d2 > 0.98))
+            | ((head_v[:, 2] > crown_z + 0.45) & (np.abs(head_v[:, 0]) > 0.9))
+            | ((head_v[:, 2] > eye_z - 1.5) & (head_v[:, 1] < eye_y - 2.2) & (np.abs(head_v[:, 0]) > max(rx + 1.0, 6.8)) & (ellip_d2 > 1.25))
         )
     )
 
@@ -505,10 +507,27 @@ def segment_head_anatomy(
     ear_r_pts = head_v[is_ear & (head_v[:, 0] > 0.0)]
     # Require bilateral presence so stray asymmetric artifacts aren't flagged as ears
     has_ears = (len(ear_l_pts) >= 25) and (len(ear_r_pts) >= 25)
-    if not has_ears:
+    if has_ears:
+        # Also include ear-base transition rings near the ear centers so broad/low-set ears
+        # don't leave ear-base bumps in the skull collision mesh.
+        el_c = ear_l_pts.mean(axis=0)
+        er_c = ear_r_pts.mean(axis=0)
+        ear_z_floor = min(eye_z + 2.2, float(min(el_c[2], er_c[2])) - 1.2)
+        near_ear_base = (head_v[:, 2] > max(eye_z - 1.8, ear_z_floor)) & (
+            (np.linalg.norm(head_v - el_c[None, :], axis=1) < 2.2)
+            | (np.linalg.norm(head_v - er_c[None, :], axis=1) < 2.2)
+        )
+        is_ear = is_ear | near_ear_base
+        ear_l_pts = head_v[is_ear & (head_v[:, 0] < 0.0)]
+        ear_r_pts = head_v[is_ear & (head_v[:, 0] > 0.0)]
+    else:
         is_ear = np.zeros(len(head_v), dtype=bool)
         ear_l_pts = np.zeros((0, 3), dtype=np.float32)
         ear_r_pts = np.zeros((0, 3), dtype=np.float32)
+
+    # Measure cheek_half_w on non-ear skull vertices so side-drooping ears never bloat hat/glasses width!
+    side_m = (~is_ear) & (head_v[:, 1] > -2.5) & (head_v[:, 1] < eye_y) & (head_v[:, 2] > eye_z - 5.5) & (head_v[:, 2] < eye_z + 2.2)
+    cheek_half_w = float(np.percentile(np.abs(head_v[side_m, 0]), 99)) if np.any(side_m) else float(np.percentile(np.abs(head_v[~is_ear, 0]), 95))
 
     return {
         "eye_l": eye_l,

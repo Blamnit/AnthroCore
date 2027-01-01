@@ -28,8 +28,9 @@ import os
 import re
 import struct
 import sys
+import time
 import zlib
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -174,25 +175,53 @@ def voxel_downsample_surface(verts: np.ndarray, normals: np.ndarray, voxel_size:
     return v_out, n_out_arr
 
 
-def compute_head_bone_weights(nf: NifFile, ts: dict, v_hs: np.ndarray) -> np.ndarray:
+def compute_head_bone_weights(nf: NifFile, ts: dict, v_hs: np.ndarray, include_neck: bool = False) -> np.ndarray:
     """
     Returns per-vertex weight [0..1] indicating how strongly each vertex belongs to the head
     (vs. chest/shoulders/breast/collarbone drapes), combined with a torso Z-floor safety taper.
+    When include_neck=True (used for collision resolution on hoods/collars), Neck bones and
+    any neck-level collar vertices above Z=-4.5 get full collision weight down to Z=-9.5 so
+    thick anthro necks/jaws don't clip through hood collars while chest drapes stay untouched.
     """
-    z_floor = smoothstep(-8.5, -4.0, v_hs[:, 2])
+    z_floor = smoothstep(-10.0, -7.0, v_hs[:, 2]) if include_neck else smoothstep(-8.5, -4.0, v_hs[:, 2])
     if ts["skin"] >= 0:
         sk = parse_skin_instance(nf, ts["skin"])
         bnames = sk["bone_names"]
-        head_bone_mask = np.array([("head" in bn.lower()) for bn in bnames], dtype=bool)
-        if np.any(head_bone_mask) and len(ts["weights"]) == len(v_hs):
+        if include_neck:
+            bone_mask = np.array([("head" in bn.lower() or "neck" in bn.lower()) for bn in bnames], dtype=bool)
+        else:
+            bone_mask = np.array([("head" in bn.lower()) for bn in bnames], dtype=bool)
+        if np.any(bone_mask) and len(ts["weights"]) == len(v_hs):
             w = np.asarray(ts["weights"], dtype=np.float32)
             bidx = np.asarray(ts["bone_indices"], dtype=np.int32)
-            hw = np.sum(w * head_bone_mask[np.clip(bidx, 0, len(bnames) - 1)], axis=1)
-            return np.clip(hw, 0.0, 1.0) * z_floor
+            hw = np.clip(np.sum(w * bone_mask[np.clip(bidx, 0, len(bnames) - 1)], axis=1), 0.0, 1.0)
+            if include_neck:
+                # Neck-height hood collars often blend partially onto Chest_skin at Z=-5..-6;
+                # guarantee full collision clearance above Z=-4.5 fading smoothly down to Z=-7.5.
+                hw = np.maximum(hw, smoothstep(-7.5, -4.5, v_hs[:, 2]))
+            return hw * z_floor
     return z_floor
 
 
-def detect_shape_z_offset(nf: NifFile, ts: dict, v: np.ndarray) -> float:
+# Canonical FO4 HEAD/Head_skin inverse-bind rotation in standard Head-Relative space
+_STD_HEAD_BONE_ROT = np.array([
+    [0.0,  0.0649817,  0.9978864],
+    [0.0,  0.9978864, -0.0649817],
+    [-1.0, 0.0,        0.0],
+], dtype=np.float32)
+
+
+def detect_shape_headspace_xform(nf: NifFile, ts: dict, v: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Returns (M [3,3], offset [3]) mapping shape vertices into canonical FO4 Head-Relative space:
+        v_hs = v @ M.T + offset
+    and exact inverse back to native NIF vertex space:
+        v_native = (v_hs - offset) @ M  (when M is orthonormal / scaled orthonormal).
+    Handles standard head-space NIFs, world-space Z~120.84 NIFs, AND weirdly rotated
+    exports like Armor_TinkerHeadgear (Y-up Z=-121 exported sideways)!
+    """
+    I3 = np.eye(3, dtype=np.float32)
+    z0 = np.zeros(3, dtype=np.float32)
     if ts["skin"] >= 0:
         sk = parse_skin_instance(nf, ts["skin"])
         bd = parse_bone_data(nf, sk["bone_data_idx"])
@@ -202,13 +231,25 @@ def detect_shape_z_offset(nf: NifFile, ts: dict, v: np.ndarray) -> float:
                 R = np.array(bd[bi]["rot"], dtype=np.float32).reshape(3, 3)
                 t = np.array(bd[bi]["trans"], dtype=np.float32)
                 sc = float(bd[bi]["scale"])
-                wpos = -R.T @ t / max(sc, 1e-6)
+                if abs(sc) < 1e-6:
+                    sc = 1.0
+                # Check if bone rotation is significantly rotated from canonical (e.g. Tinker Headgear Y-up)
+                M_rel = (_STD_HEAD_BONE_ROT.T @ R) * sc
+                if float(np.linalg.norm(M_rel - I3)) > 0.25:
+                    off = _STD_HEAD_BONE_ROT.T @ t
+                    return M_rel.astype(np.float32), off.astype(np.float32)
+                wpos = -R.T @ t / sc
                 if wpos[2] > 60.0:
-                    return float(wpos[2])
-                return 0.0
-    if float(np.percentile(v[:, 2], 50)) > 60.0:
-        return VANILLA_HEAD_Z_WORLD
-    return 0.0
+                    return I3, np.array([0.0, 0.0, -float(wpos[2])], dtype=np.float32)
+                return I3, z0
+    if len(v) > 0 and float(np.percentile(v[:, 2], 50)) > 60.0:
+        return I3, np.array([0.0, 0.0, -VANILLA_HEAD_Z_WORLD], dtype=np.float32)
+    return I3, z0
+
+
+def detect_shape_z_offset(nf: NifFile, ts: dict, v: np.ndarray) -> float:
+    _M, off = detect_shape_headspace_xform(nf, ts, v)
+    return float(-off[2]) if abs(off[2]) > 1.0 else 0.0
 
 
 def classify_headgear(bod2: int, verts_hs: np.ndarray, edid: str = "") -> str:
@@ -238,25 +279,135 @@ def classify_headgear(bod2: int, verts_hs: np.ndarray, edid: str = "") -> str:
     return "hat"
 
 
+def _strip_small_head_islands(verts: np.ndarray, tris: np.ndarray, min_island_verts: int = 100) -> np.ndarray:
+    """
+    Identify tiny disconnected geometry islands inside head NIFs (whiskers, eyelashes,
+    floating fur cards — e.g. 20-45 islands on FFO/K9/SNP heads) using spatially-welded
+    connectivity so UV seams never split true skin. Returns boolean keep-mask.
+    Only filters when large components retain >= 60% of vertices (preserves plate-armored
+    heads like ProtoArgonian).
+    """
+    n_v = len(verts)
+    if n_v < 200 or len(tris) == 0:
+        return np.ones(n_v, dtype=bool)
+    q = np.round(verts * 50.0).astype(np.int32)
+    packed = (
+        ((q[:, 0].astype(np.int64) + (1 << 20)) << 42)
+        | ((q[:, 1].astype(np.int64) + (1 << 20)) << 21)
+        | (q[:, 2].astype(np.int64) + (1 << 20))
+    )
+    _, inv = np.unique(packed, return_inverse=True)
+    n_w = int(inv.max()) + 1
+    parent = np.arange(n_w, dtype=np.int32)
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    wt = inv[tris]
+    for a, b, c in wt:
+        ra, rb, rc = find(int(a)), find(int(b)), find(int(c))
+        m = ra if ra < rb else rb
+        if rc < m:
+            m = rc
+        parent[ra] = parent[rb] = parent[rc] = m
+
+    roots = np.array([find(i) for i in range(n_w)], dtype=np.int32)
+    v_root = roots[inv]
+    uniq, cnts = np.unique(v_root, return_counts=True)
+    keep_roots = uniq[cnts >= min_island_verts]
+    keep = np.isin(v_root, keep_roots)
+    if float(np.mean(keep)) < 0.60:
+        return np.ones(n_v, dtype=bool)
+    return keep
+
+
 class AgnosticHeadgearRefitter:
     """Geometry-aware refitter initialized purely from a race's Head.nif + optional Eyes.nif."""
 
-    def __init__(self, head_nif_bytes: bytes, eyes_nif_bytes: Optional[bytes] = None):
-        head_v, head_n, _head_t = extract_nif_vertices_headspace(head_nif_bytes)
+    def __init__(self, head_nif_bytes: bytes, eyes_nif_bytes: Optional[bytes] = None, tweaks: Optional[dict] = None):
+        head_v, head_n, head_t = extract_nif_vertices_headspace(head_nif_bytes)
         eyes_v = None
         if eyes_nif_bytes:
             eyes_v, _, _ = extract_nif_vertices_headspace(eyes_nif_bytes)
 
-        self.seg = segment_head_anatomy(head_v, eyes_v)
-        self.head_v = head_v
-        self.head_n = head_n
-        is_ear = self.seg["is_ear"]
-        self.skull_v, self.skull_n = voxel_downsample_surface(head_v[~is_ear], head_n[~is_ear], voxel_size=0.18)
-        self.ear_v, self.ear_n = voxel_downsample_surface(head_v[is_ear], head_n[is_ear], voxel_size=0.18)
+        # Strip floating whiskers / eyelashes / fur cards BEFORE anatomy segmentation & collision
+        # so whiskers never inflate cheek_half_w, snout_tip_y, or blow out hoods/masks!
+        main_mask = _strip_small_head_islands(head_v, head_t, min_island_verts=100)
+        clean_v = head_v[main_mask]
+        clean_n = head_n[main_mask]
+
+        self.seg = segment_head_anatomy(clean_v, eyes_v)
+        self.head_v = clean_v
+        self.head_n = clean_n
         self.eye_x = 0.5 * (abs(self.seg["eye_l"][0]) + abs(self.seg["eye_r"][0]))
         self.eye_y = 0.5 * (self.seg["eye_l"][1] + self.seg["eye_r"][1])
         self.eye_z = 0.5 * (self.seg["eye_l"][2] + self.seg["eye_r"][2])
-        self.head_pivot = np.array([0.0, 0.2, 2.5], dtype=np.float32)
+        # Anchor cranium pivot dynamically to this race's actual head height & depth
+        # (handles both lower-set heads like Bear eye_z=2.75 and high-set heads like FFO/K9 eye_z=5.0..5.8)
+        pivot_y = float(np.clip(0.5 * (self.seg["back_y"] + self.eye_y), -1.0, 1.5))
+        pivot_z = float(np.clip(self.eye_z - 0.35, 1.8, 6.2))
+        self.head_pivot = np.array([0.0, pivot_y, pivot_z], dtype=np.float32)
+
+        is_ear = self.seg["is_ear"]
+        outer_v, outer_n = self._filter_outer_skull_surface(clean_v[~is_ear], clean_n[~is_ear])
+        self.skull_v, self.skull_n = voxel_downsample_surface(outer_v, outer_n, voxel_size=0.18)
+        self.ear_v, self.ear_n = voxel_downsample_surface(clean_v[is_ear], clean_n[is_ear], voxel_size=0.18)
+
+        tw = tweaks or {}
+        self.offset_x = float(tw.get("offset_x", 0.0))
+        self.offset_y = float(tw.get("offset_y", 0.0))
+        self.offset_z = float(tw.get("offset_z", 0.0))
+        self.scale_mult = float(tw.get("scale_mult", 1.0))
+        self.snout_mult = float(tw.get("snout_mult", 1.0))
+        self.clearance_add = float(tw.get("clearance_add", 0.0))
+
+    def _filter_outer_skull_surface(self, sv: np.ndarray, sn: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Strip interior head cavities (mouth palate/floor/lips/throat, hollow eye-socket roofs,
+        nostril tunnels) whose inward-pointing or occluded normals trick collision into thinking
+        a mask vertex sitting INSIDE the snout is 'safely outside' or shove hood brow rims DOWN
+        through eye sockets.
+        """
+        if len(sv) < 64:
+            return sv, sn
+        snout_y = float(self.seg["snout_tip_y"])
+        snout_z = float(self.seg["snout_tip_z"])
+        piv_y = float(self.head_pivot[1])
+        piv_z = float(self.head_pivot[2])
+
+        # Medial spine running cleanly through neck -> cranium -> snout interior
+        t_snout = np.clip((sv[:, 1] - (self.eye_y - 1.5)) / max(snout_y - (self.eye_y - 1.5), 2.0), 0.0, 1.0)
+        cx = np.zeros(len(sv), dtype=np.float32)
+        cy = (1.0 - t_snout) * piv_y + t_snout * np.minimum(sv[:, 1] - 1.2, snout_y - 1.8)
+        cz = (1.0 - t_snout) * np.clip(sv[:, 2], -6.5, piv_z) + t_snout * (snout_z + 0.1)
+        med = np.stack([cx, cy, cz], axis=1)
+        d_med = sv - med
+        d_med_n = d_med / np.maximum(np.linalg.norm(d_med, axis=1, keepdims=True), 1e-6)
+        outward_med = np.sum(sn * d_med_n, axis=1)
+
+        # Spherical ray-envelope around head_pivot so interior surfaces (e.g. mouth roof/palate
+        # whose -Z normal happens to align mildly outward) are rejected when outer skin sits beyond them.
+        rel = sv - self.head_pivot[None, :]
+        r = np.linalg.norm(rel, axis=1)
+        az = np.arctan2(rel[:, 0], rel[:, 1])
+        el = np.arcsin(np.clip(rel[:, 2] / np.maximum(r, 1e-6), -1.0, 1.0))
+        n_az, n_el = 120, 60
+        ia = np.clip(((az + np.pi) / (2.0 * np.pi) * n_az).astype(np.int32), 0, n_az - 1)
+        ie = np.clip(((el + 0.5 * np.pi) / np.pi * n_el).astype(np.int32), 0, n_el - 1)
+        bins = ia * n_el + ie
+        valid_env = outward_med > 0.08
+        r_max = np.zeros(n_az * n_el, dtype=np.float32)
+        if np.any(valid_env):
+            np.maximum.at(r_max, bins[valid_env], r[valid_env])
+        near_outer = r >= (r_max[bins] - 0.45)
+
+        keep = (outward_med > 0.18) & near_outer
+        if int(np.sum(keep)) < max(64, int(0.25 * len(sv))):
+            return sv, sn
+        return sv[keep], sn[keep]
 
     def _resolve_collision(
         self,
@@ -271,8 +422,8 @@ class AgnosticHeadgearRefitter:
     ) -> Tuple[np.ndarray, float, float]:
         if len(pts) == 0 or len(ref_v) == 0:
             return pts, 99.0, 0.0
-        pmin = pts.min(axis=0) - 5.5
-        pmax = pts.max(axis=0) + 5.5
+        pmin = pts.min(axis=0) - 6.5
+        pmax = pts.max(axis=0) + 6.5
         in_box = np.all((ref_v >= pmin) & (ref_v <= pmax), axis=1)
         if not np.any(in_box):
             return pts, 99.0, 0.0
@@ -281,6 +432,31 @@ class AgnosticHeadgearRefitter:
         u, v_adj, deg = build_vertex_adjacency(len(pts), tris)
         cur = pts.copy()
         wmask = np.ones(len(pts), dtype=np.float32) if weight_mask is None else np.clip(weight_mask, 0.0, 1.0)
+
+        # Identify inward-facing inner-lining vertices (normals pointing toward head_pivot):
+        # Inner linings / interior back-of-hood caps (e.g. BoS Hood, Trapper Hood, Crow Mask)
+        # must NEVER collide independently with the skull (which blasts them out through brow
+        # rims or chin straps!). Instead, only the outer shell collides, and nearby inner-lining
+        # vertices smoothly inherit their outer shell's displacement so they stay neatly tucked.
+        is_inner = np.zeros(len(pts), dtype=bool)
+        r0 = np.linalg.norm(pts - self.head_pivot[None, :], axis=1)
+        is_deep_baffle = r0 < 4.8
+        if len(tris) > 0:
+            fn = np.cross(pts[tris[:, 1]] - pts[tris[:, 0]], pts[tris[:, 2]] - pts[tris[:, 0]])
+            vn = np.zeros_like(pts)
+            for k_c in range(3):
+                np.add.at(vn, tris[:, k_c], fn)
+            vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-6)
+            rad0 = (pts - self.head_pivot[None, :]) / np.maximum(r0[:, None], 1e-6)
+            cand_inner = (np.sum(vn * rad0, axis=1) < -0.25) | is_deep_baffle
+            # Only treat as interior lining when an actual outer shell exists (>= 35% outer verts)
+            if np.mean(~cand_inner) >= 0.35:
+                is_inner = cand_inner
+        else:
+            if np.mean(~is_deep_baffle) >= 0.35:
+                is_inner = is_deep_baffle
+        outer_w = np.where(is_inner, 0.0, wmask).astype(np.float32)
+
         for _ in range(iters):
             idx, d2 = chunked_nearest(cur, sub_v)
             nearest = sub_v[idx]
@@ -288,37 +464,89 @@ class AgnosticHeadgearRefitter:
             delta = cur - nearest
             sdist = np.sum(delta * nrm, axis=1)
             dist = np.sqrt(d2)
-            close = (dist < 3.8) & (wmask > 0.05)
+            # Radial guard: a headgear vertex sitting farther from head_pivot than the nearest
+            # skull point is OUTSIDE the skull (e.g. above an ear-cutout rim), never penetrating!
+            cur_r = np.linalg.norm(cur - self.head_pivot[None, :], axis=1)
+            near_r = np.linalg.norm(nearest - self.head_pivot[None, :], axis=1)
+            radially_inside = cur_r < (near_r + clearance)
+            close = (dist < 5.0) & (outer_w > 0.05) & radially_inside
             pen = close & (sdist < clearance)
+            push_mag = np.where(pen, np.clip(clearance - sdist, 0.0, 6.0), 0.0) * outer_w
+
+            # Also check triangle centroids gently on outer-facing triangles so large low-poly
+            # triangles don't slice through curved skulls/chins, capped softly so crowns never spike.
+            if len(tris) > 0:
+                tri_c = cur[tris].mean(axis=1)
+                c_idx, c_d2 = chunked_nearest(tri_c, sub_v)
+                c_near = sub_v[c_idx]
+                c_sd = np.sum((tri_c - c_near) * sub_n[c_idx], axis=1)
+                c_r = np.linalg.norm(tri_c - self.head_pivot[None, :], axis=1)
+                c_nr = np.linalg.norm(c_near - self.head_pivot[None, :], axis=1)
+                tri_outer = ~(is_inner[tris[:, 0]] | is_inner[tris[:, 1]] | is_inner[tris[:, 2]])
+                c_pen = tri_outer & (c_r < c_nr + clearance * 0.75) & (np.sqrt(c_d2) < 4.0) & (c_sd < clearance * 0.75)
+                if np.any(c_pen):
+                    c_push = np.where(c_pen, np.clip(clearance * 0.75 - c_sd, 0.0, 1.8), 0.0)
+                    v_c_push = np.zeros(len(cur), dtype=np.float32)
+                    for col_k in range(3):
+                        np.maximum.at(v_c_push, tris[:, col_k], c_push)
+                    v_c_push *= outer_w
+                    push_mag = np.maximum(push_mag, v_c_push)
+                    pen = pen | (v_c_push > 0.02)
+
             if not np.any(pen):
                 break
-            push_mag = np.where(pen, np.clip(clearance - sdist, 0.0, 4.5), 0.0) * wmask
             rad = cur - self.head_pivot[None, :]
             rad_n = rad / np.maximum(np.linalg.norm(rad, axis=1, keepdims=True), 1e-6)
-            push_dir = 0.65 * nrm + 0.35 * rad_n
+            # Guarantee push direction always has a strictly outward component so concave orbital
+            # or under-chin normals can never pull a vertex inward or downward into the face.
+            n_out = np.where((np.sum(nrm * rad_n, axis=1) > 0.0)[:, None], nrm, rad_n)
+            push_dir = 0.60 * n_out + 0.40 * rad_n
             push_dir /= np.maximum(np.linalg.norm(push_dir, axis=1, keepdims=True), 1e-6)
             disp = push_dir * push_mag[:, None]
             if smooth_iters > 0 and len(u) > 0:
                 disp = smooth_field(disp, u, v_adj, deg, iters=smooth_iters, alpha=0.45)
-                disp[pen] = np.maximum(np.linalg.norm(disp[pen], axis=1, keepdims=True), push_mag[pen, None] * 0.85) * push_dir[pen]
-                disp *= wmask[:, None]
+                disp[pen] = np.maximum(np.linalg.norm(disp[pen], axis=1, keepdims=True), push_mag[pen, None] * 0.90) * push_dir[pen]
+                disp *= outer_w[:, None]
             cur = cur + disp
+
+        # Carry inner-lining vertices smoothly along with their nearest outer-shell displacement
+        # so double-sided hoods/masks expand cohesively without inner linings bursting through!
+        # Deep interior occlusion baffles (r0 < 4.8, e.g. BoS Hood's Y=+0.5 center cap) stay frozen.
+        if np.any(is_inner) and np.any(~is_inner):
+            outer_idx = np.where(~is_inner)[0]
+            inner_idx = np.where(is_inner)[0]
+            outer_disp = cur[outer_idx] - pts[outer_idx]
+            nidx, nd2 = chunked_nearest(pts[inner_idx], pts[outer_idx])
+            ndist = np.sqrt(nd2)
+            carry_w = np.where(is_deep_baffle[inner_idx], 0.0, (1.0 - smoothstep(0.6, 2.2, ndist)) * wmask[inner_idx])
+            cur[inner_idx] = pts[inner_idx] + outer_disp[nidx] * carry_w[:, None]
 
         idx_f, d2_f = chunked_nearest(cur, sub_v)
         sdist_f = np.sum((cur - sub_v[idx_f]) * sub_n[idx_f], axis=1)
-        close_f = (np.sqrt(d2_f) < 3.2) & (wmask > 0.25)
+        cur_rf = np.linalg.norm(cur - self.head_pivot[None, :], axis=1)
+        near_rf = np.linalg.norm(sub_v[idx_f] - self.head_pivot[None, :], axis=1)
+        close_f = (~is_inner) & (np.sqrt(d2_f) < 3.5) & (wmask > 0.25)
         if np.any(close_f):
-            min_clear = float(np.min(sdist_f[close_f]))
-            pct_pen = float(100.0 * np.mean(sdist_f[close_f] < 0.0))
+            pen_f = (sdist_f < 0.0) & (cur_rf < near_rf)
+            pen_close = close_f & pen_f
+            min_clear = float(np.min(sdist_f[pen_close])) if np.any(pen_close) else float(np.min(sdist_f[close_f]))
+            pct_pen = float(100.0 * np.sum(pen_close) / max(int(np.sum(close_f)), 1))
         else:
             min_clear, pct_pen = 5.0, 0.0
         return cur, min_clear, pct_pen
 
-    def _warp_eyewear(self, v: np.ndarray, head_w: np.ndarray) -> np.ndarray:
+    def _warp_eyewear(self, v: np.ndarray, head_w: np.ndarray, combined_lens_cz: Optional[float] = None) -> np.ndarray:
         out = v.copy()
         sx = np.clip(self.eye_x / VANILLA_EYE_X, 0.85, 1.35)
         dy = self.eye_y - VANILLA_EYE_Y
-        dz = self.eye_z - VANILLA_EYE_Z
+        # Center the actual front lenses vertically on the race's eye_z (using combined_lens_cz
+        # across all shapes so glass lenses and frames receive the exact same vertical shift).
+        if combined_lens_cz is not None:
+            lens_cz = combined_lens_cz
+        else:
+            front_lens = (out[:, 1] > np.percentile(out[:, 1], 55)) & (np.abs(out[:, 0]) > 0.8) & (np.abs(out[:, 0]) < 5.5)
+            lens_cz = float(np.median(out[front_lens, 2])) if np.any(front_lens) else VANILLA_EYE_Z
+        dz = self.eye_z - lens_cz
         out[:, 0] *= sx
         out[:, 1] += dy
         out[:, 2] += dz
@@ -346,27 +574,53 @@ class AgnosticHeadgearRefitter:
     def _warp_mask(self, v: np.ndarray, head_w: np.ndarray) -> np.ndarray:
         out = v.copy()
         dz_eye = self.eye_z - VANILLA_EYE_Z
-        out[:, 2] += head_w * (dz_eye * 0.65)
+        z_scale = 0.85 if dz_eye > 0.0 else 0.65
+        out[:, 2] += head_w * (dz_eye * z_scale)
 
-        front_band = (head_w > 0.5) & (out[:, 2] >= self.eye_z - 5.5) & (out[:, 2] <= self.eye_z + 2.0) & (np.abs(out[:, 0]) < 4.5)
-        mask_front_y = float(np.percentile(out[front_band, 1], 95)) if np.any(front_band) else VANILLA_NOSE_TIP_Y
-        needed_push = max(0.0, (self.seg["snout_tip_y"] + 0.65) - mask_front_y)
+        # Strictly measure the FRONT of the mask (Y > 2.0) so rear tie knots never fool mask_front_y!
+        front_band = (
+            (out[:, 1] > 2.0)
+            & (out[:, 2] >= self.eye_z - 7.0)
+            & (out[:, 2] <= self.eye_z + 2.5)
+            & (np.abs(out[:, 0]) < 4.5)
+        )
+        mask_front_y = max(7.5, float(np.percentile(out[front_band, 1], 95))) if np.any(front_band) else VANILLA_NOSE_TIP_Y
+        needed_push = min(7.0, max(0.0, (self.seg["snout_tip_y"] + 0.65) - mask_front_y) * self.snout_mult)
         if needed_push > 0.05:
             front_w = smoothstep(self.eye_y - 2.5, self.eye_y + 2.0, out[:, 1])
-            z_w = smoothstep(self.eye_z - 6.5, self.eye_z - 3.0, out[:, 2]) * (1.0 - smoothstep(self.eye_z + 1.2, self.eye_z + 3.8, out[:, 2]))
+            snout_bot = min(self.eye_z - 4.8, float(self.seg["snout_tip_z"]) - 2.2)
+            z_w = smoothstep(snout_bot - 3.5, snout_bot, out[:, 2]) * (1.0 - smoothstep(self.eye_z + 1.2, self.eye_z + 3.8, out[:, 2]))
             center_w = 1.0 - smoothstep(2.8, 6.5, np.abs(out[:, 0]))
             mask_w = head_w * front_w * z_w * (0.35 + 0.65 * center_w)
             out[:, 1] += mask_w * needed_push
 
             snout_tip_dz = self.seg["snout_tip_z"] - (self.eye_z - 1.8)
-            out[:, 2] += mask_w * center_w * np.clip(snout_tip_dz * 0.35, -1.5, 1.5)
+            out[:, 2] += mask_w * center_w * np.clip(snout_tip_dz * 0.35, -1.8, 1.5)
         return out
 
-    def _warp_hat(self, v: np.ndarray, head_w: np.ndarray, full_helmet: bool) -> np.ndarray:
+    def _warp_hat(self, v: np.ndarray, head_w: np.ndarray, full_helmet: bool, combined_front_y: Optional[float] = None) -> np.ndarray:
         out = v.copy()
-        dz_crown = self.seg["crown_z"] - VANILLA_CROWN_Z
-        crown_w = head_w * smoothstep(self.eye_z - 1.0, self.eye_z + 4.0, out[:, 2])
-        out[:, 2] += crown_w * np.clip(dz_crown, -1.6, 2.5)
+
+        # Step 1: Eye-level vertical lift for higher-set anthro heads (e.g. FFO / K9 / SNP where
+        # eyes sit +1.5..+2.5u higher on the neck than vanilla human 3.25!). Never drop brims
+        # downward onto eyebrows on lower-eyed heads (dz_base >= 0.0).
+        dz_eye = self.eye_z - VANILLA_EYE_Z
+        dz_base = float(np.clip(dz_eye, 0.0, 2.8))
+        if dz_base > 0.02:
+            # Lift the entire head-attached hat/hood/helmet cleanly while anchoring shoulder/collar drapes
+            lift_w = head_w * smoothstep(-6.5, -2.5, out[:, 2])
+            out[:, 2] += lift_w * dz_base
+
+        # Step 2: Settle or raise ONLY the upper crown dome relative to the eye-aligned vanilla crown!
+        dz_crown_rem = self.seg["crown_z"] - (VANILLA_CROWN_Z + dz_base)
+        if dz_crown_rem < 0.0:
+            # Never squash hood brow rims or hat brims downward onto the eyes; settle only the upper dome.
+            crown_w = head_w * smoothstep(self.eye_z + 1.8, self.eye_z + 5.8, out[:, 2])
+            max_settle = -1.15 if dz_base > 0.5 else -0.65
+            out[:, 2] += crown_w * max(dz_crown_rem, max_settle)
+        else:
+            crown_w = head_w * smoothstep(self.eye_z + 0.5, self.eye_z + 4.5, out[:, 2])
+            out[:, 2] += crown_w * min(dz_crown_rem, 2.5)
 
         cheek_ratio = np.clip(self.seg["cheek_half_w"] / 6.8, 0.95, 1.25)
         if cheek_ratio > 1.01:
@@ -374,50 +628,67 @@ class AgnosticHeadgearRefitter:
             out[:, 0] *= 1.0 + (cheek_ratio - 1.0) * 0.55 * side_w
 
         if full_helmet:
-            # Measure how far forward this helmet's own faceplate already extends so already-snouted
-            # masks (Pack Buffalo/Elephant/Crow, gas masks, robot helmets) keep their vanilla shape!
-            front_band = (head_w > 0.5) & (out[:, 2] >= self.eye_z - 5.5) & (out[:, 2] <= self.eye_z + 2.5) & (np.abs(out[:, 0]) < 4.5)
-            helmet_front_y = float(np.percentile(out[front_band, 1], 95)) if np.any(front_band) else VANILLA_NOSE_TIP_Y
-            needed_push = max(0.0, (self.seg["snout_tip_y"] + 0.65) - helmet_front_y)
+            # Measure how far forward this helmet's own snout/mouth faceplate already extends
+            # (strictly below eye_z so overhanging hood brims/visors don't mask a tight mouth wrap,
+            # and using combined_front_y across multi-shape helmets like SpaceSuit so outer glass
+            # bubbles aren't misread as recessed!).
+            if combined_front_y is not None:
+                helmet_front_y = combined_front_y
+            else:
+                front_band = (head_w > 0.5) & (out[:, 2] >= self.eye_z - 5.0) & (out[:, 2] <= self.eye_z - 0.2) & (np.abs(out[:, 0]) < 3.5)
+                helmet_front_y = float(np.percentile(out[front_band, 1], 90)) if np.any(front_band) else VANILLA_NOSE_TIP_Y
+            needed_push = max(0.0, (self.seg["snout_tip_y"] + 0.70) - helmet_front_y) * self.snout_mult
+            # Allow long-snouted races (Horse/Deer/Wolf/GShep ~15u) to push tight fabric/metal faceplates
+            # cleanly past the nose, while capping already-deep domes (SpaceSuit >= 11.8) against coning.
+            push_cap = 6.5 if helmet_front_y < 11.5 else 3.5
+            needed_push = min(needed_push, push_cap)
             if needed_push > 0.05:
                 y_w = smoothstep(self.eye_y - 1.2, self.eye_y + 2.6, out[:, 1])
+                # Cover both snout tip AND lower jaw/chin (including long downward-sloping
+                # snouts like Horse & Deer!) while stopping sharply at eye level so overhanging
+                # hood brims keep natural vanilla length!
+                snout_bot = min(self.eye_z - 4.8, float(self.seg["snout_tip_z"]) - 2.2)
                 z_w = (
-                    smoothstep(self.eye_z - 5.8, self.eye_z - 2.2, out[:, 2])
-                    * (1.0 - smoothstep(self.eye_z + 0.8, self.eye_z + 3.6, out[:, 2]))
+                    smoothstep(snout_bot - 3.6, snout_bot, out[:, 2])
+                    * (1.0 - smoothstep(self.eye_z - 0.8, self.eye_z + 0.8, out[:, 2]))
                 )
-                snout_hw = max(2.2, float(self.seg.get("snout_half_w", 2.4)))
+                snout_hw = max(2.2, float(self.seg.get("snout_half_width", 2.4)))
                 cheek_hw = max(snout_hw + 2.6, float(self.seg.get("cheek_half_w", 6.2)) * 0.88)
                 x_w = 1.0 - smoothstep(snout_hw, cheek_hw, np.abs(out[:, 0]))
                 face_w = head_w * y_w * z_w * x_w
                 out[:, 1] += face_w * needed_push
                 snout_tip_dz = self.seg["snout_tip_z"] - (self.eye_z - 1.5)
-                out[:, 2] += face_w * np.clip(snout_tip_dz * 0.25, -1.2, 1.2)
+                out[:, 2] += face_w * np.clip(snout_tip_dz * 0.35, -2.2, 1.5)
+        return out
+
+    def _apply_user_tweaks(self, v: np.ndarray, head_w: np.ndarray, cat: str) -> np.ndarray:
+        if (
+            abs(self.offset_x) < 1e-5
+            and abs(self.offset_y) < 1e-5
+            and abs(self.offset_z) < 1e-5
+            and abs(self.scale_mult - 1.0) < 1e-5
+        ):
+            return v
+        out = v.copy()
+        w = np.ones((len(out), 1), dtype=np.float32) if cat == "eyewear" else head_w[:, None]
+        if abs(self.scale_mult - 1.0) >= 1e-5:
+            out = out + w * ((out - self.head_pivot[None, :]) * (self.scale_mult - 1.0))
+        shift = np.array([self.offset_x, self.offset_y, self.offset_z], dtype=np.float32)
+        out = out + w * shift[None, :]
         return out
 
     def _collide_shape(self, warped: np.ndarray, tris: np.ndarray, head_w: np.ndarray, cat: str) -> Tuple[np.ndarray, float, float]:
+        c_add = self.clearance_add
         if cat == "eyewear":
-            return self._resolve_collision(warped, tris, self.skull_v, self.skull_n, clearance=0.35, iters=3, smooth_iters=3, weight_mask=None)
+            return self._resolve_collision(warped, tris, self.skull_v, self.skull_n, clearance=max(0.05, 0.35 + c_add), iters=3, smooth_iters=3, weight_mask=None)
         if cat == "mask":
-            return self._resolve_collision(warped, tris, self.skull_v, self.skull_n, clearance=0.45, iters=4, smooth_iters=4, weight_mask=head_w)
+            return self._resolve_collision(warped, tris, self.skull_v, self.skull_n, clearance=max(0.05, 0.45 + c_add), iters=4, smooth_iters=4, weight_mask=head_w)
 
-        full_helmet = (cat == "full_helmet")
-        out, min_c, pct_p = self._resolve_collision(warped, tris, self.skull_v, self.skull_n, clearance=0.45, iters=3, smooth_iters=5, weight_mask=head_w)
-        if self.seg["has_protruding_ears"] and len(self.ear_v) > 0:
-            if full_helmet:
-                ear_mask = self.ear_v[:, 2] <= (self.seg["crown_z"] + 2.8)
-                ear_sub = self.ear_v[ear_mask]
-                ear_sub_n = self.ear_n[ear_mask]
-                if len(ear_sub) > 10:
-                    out, min_e, pct_e = self._resolve_collision(out, tris, ear_sub, ear_sub_n, clearance=0.50, iters=3, smooth_iters=5, weight_mask=head_w)
-                    min_c = min(min_c, min_e)
-                    pct_p = max(pct_p, pct_e)
-            else:
-                ear_mask = self.ear_v[:, 2] < (self.seg["crown_z"] + 1.5)
-                ear_base = self.ear_v[ear_mask]
-                ear_base_n = self.ear_n[ear_mask]
-                if len(ear_base) > 10:
-                    out, _, _ = self._resolve_collision(out, tris, ear_base, ear_base_n, clearance=0.25, iters=2, smooth_iters=4, weight_mask=head_w)
-        return out, min_c, pct_p
+        # Fit hats, hoods, and helmets strictly to skull/snout/cheeks — never bulge or distort
+        # crowns for ears (anthro ears poke naturally through headwear).
+        # Use smooth_iters=7 so tight open-face balaclavas/hoods (like BoS Hood) drape smoothly
+        # across wide brow ridges without pinching at the corners.
+        return self._resolve_collision(warped, tris, self.skull_v, self.skull_n, clearance=max(0.05, 0.45 + c_add), iters=3, smooth_iters=7, weight_mask=head_w)
 
     def refit_nif_bytes(self, nif_bytes: bytes, bod2: int, edid: str = "", allowed_categories: Optional[set] = None) -> Tuple[bytes, dict]:
         nf = NifFile(nif_bytes)
@@ -429,13 +700,12 @@ class AgnosticHeadgearRefitter:
                 if ts["num_verts"] == 0:
                     continue
                 v = np.asarray(ts["verts"], dtype=np.float32)
-                zoff = detect_shape_z_offset(nf, ts, v)
-                v_hs = v.copy()
-                if zoff > 0.0:
-                    v_hs[:, 2] -= zoff
-                head_w = compute_head_bone_weights(nf, ts, v_hs)
+                M_xform, off_xform = detect_shape_headspace_xform(nf, ts, v)
+                v_hs = (v @ M_xform.T) + off_xform[None, :]
+                head_w = compute_head_bone_weights(nf, ts, v_hs, include_neck=False)
+                collide_w = compute_head_bone_weights(nf, ts, v_hs, include_neck=True)
                 all_hs.append(v_hs)
-                shapes.append((i, ts, zoff, v_hs, head_w))
+                shapes.append((i, ts, (M_xform, off_xform), v_hs, head_w, collide_w))
 
         if not shapes:
             return nif_bytes, {"category": "empty", "min_clearance": 99.0, "pct_penetrating": 0.0}
@@ -444,15 +714,32 @@ class AgnosticHeadgearRefitter:
         if allowed_categories and cat not in allowed_categories:
             return nif_bytes, {"category": cat, "skipped": True, "min_clearance": 99.0, "pct_penetrating": 0.0}
 
-        # Step 1: Apply identical analytical warp to every shape
+        # Measure combined front-Y / lens-Z across ALL shapes so multi-shape helmets & glasses
+        # move cohesively without splitting frames from glass visors/lenses.
+        combined_front_y: Optional[float] = None
+        combined_lens_cz: Optional[float] = None
+        comb_v = np.vstack(all_hs)
+        if cat == "full_helmet":
+            comb_hw = np.concatenate([s[4] for s in shapes])
+            # Measure unwarped vanilla helmet faceplate strictly below VANILLA_EYE_Z (not self.eye_z!)
+            fb = (comb_hw > 0.5) & (comb_v[:, 2] >= VANILLA_EYE_Z - 5.0) & (comb_v[:, 2] <= VANILLA_EYE_Z - 0.2) & (np.abs(comb_v[:, 0]) < 3.5)
+            if np.any(fb):
+                combined_front_y = float(np.percentile(comb_v[fb, 1], 95))
+        elif cat == "eyewear":
+            fl = (comb_v[:, 1] > np.percentile(comb_v[:, 1], 55)) & (np.abs(comb_v[:, 0]) > 0.8) & (np.abs(comb_v[:, 0]) < 5.5)
+            if np.any(fl):
+                combined_lens_cz = float(np.median(comb_v[fl, 2]))
+
+        # Step 1: Apply identical analytical warp + optional user tweaks to every shape
         warped_list: List[np.ndarray] = []
-        for _idx, _ts, _zoff, v_hs, head_w in shapes:
+        for _idx, _ts, _zoff, v_hs, head_w, _collide_w in shapes:
             if cat == "eyewear":
-                w = self._warp_eyewear(v_hs, head_w)
+                w = self._warp_eyewear(v_hs, head_w, combined_lens_cz=combined_lens_cz)
             elif cat == "mask":
                 w = self._warp_mask(v_hs, head_w)
             else:
-                w = self._warp_hat(v_hs, head_w, full_helmet=(cat == "full_helmet"))
+                w = self._warp_hat(v_hs, head_w, full_helmet=(cat == "full_helmet"), combined_front_y=combined_front_y)
+            w = self._apply_user_tweaks(w, head_w, cat)
             warped_list.append(w)
 
         # Step 2: Separate primary structural shapes from small accessory shapes (lenses, headlamps)
@@ -469,11 +756,11 @@ class AgnosticHeadgearRefitter:
         worst_clear = 99.0
         worst_pen = 0.0
 
-        for si, ((idx, ts, zoff, _v_hs, head_w), w) in enumerate(zip(shapes, warped_list)):
+        for si, ((idx, ts, zoff, _v_hs, _head_w, collide_w), w) in enumerate(zip(shapes, warped_list)):
             if is_accessory[si]:
                 continue
             tris = np.asarray(ts["tris"], dtype=np.int32)
-            new_hs, mc, pp = self._collide_shape(w, tris, head_w, cat)
+            new_hs, mc, pp = self._collide_shape(w, tris, collide_w, cat)
             final_list[si] = new_hs
             primary_pre.append(w)
             primary_disp.append(new_hs - w)
@@ -484,7 +771,7 @@ class AgnosticHeadgearRefitter:
         if primary_pre and any(is_accessory):
             ref_pre = np.vstack(primary_pre)
             ref_disp = np.vstack(primary_disp)
-            for si, ((idx, ts, zoff, _v_hs, head_w), w) in enumerate(zip(shapes, warped_list)):
+            for si, ((idx, ts, zoff, _v_hs, _head_w, collide_w), w) in enumerate(zip(shapes, warped_list)):
                 if not is_accessory[si]:
                     continue
                 nidx, nd2 = chunked_nearest(w, ref_pre)
@@ -492,17 +779,17 @@ class AgnosticHeadgearRefitter:
                 weight = (1.0 - smoothstep(1.5, 4.0, ndist))[:, None]
                 carried = w + ref_disp[nidx] * weight
                 tris = np.asarray(ts["tris"], dtype=np.int32)
-                wmask = None if cat == "eyewear" else head_w
+                wmask = None if cat == "eyewear" else collide_w
                 new_hs, _mc, _pp = self._resolve_collision(carried, tris, self.skull_v, self.skull_n, clearance=0.20, iters=1, smooth_iters=2, weight_mask=wmask)
                 final_list[si] = new_hs
 
         total_verts = 0
-        for (idx, ts, zoff, _v_hs, _head_w), new_hs in zip(shapes, final_list):
+        for (idx, ts, (M_xform, off_xform), _v_hs, _head_w, _collide_w), new_hs in zip(shapes, final_list):
             assert new_hs is not None
             total_verts += len(new_hs)
-            new_v = new_hs.copy()
-            if zoff > 0.0:
-                new_v[:, 2] += zoff
+            # Exact inverse mapping from canonical Head-Relative space back to native NIF space
+            M_inv = np.linalg.inv(M_xform).astype(np.float32)
+            new_v = (new_hs - off_xform[None, :]) @ M_inv.T
             nf.blocks[idx] = rebuild_trishape_block(ts, new_v.tolist(), update_subindex=False)
 
         return write_nif_bytes(nf), {
@@ -695,6 +982,10 @@ def build_headgear_patch(
     max_items: int = 0,
     categories: Optional[set] = None,
     patch_esp_base: str = "AnthroCore_HeadgearRefits",
+    tweaks: Optional[dict] = None,
+    log_cb: Optional[Callable[[str], None]] = None,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+    cancel_event=None,
 ) -> dict:
     """
     End-to-end race-agnostic headgear refit builder:
@@ -704,21 +995,47 @@ def build_headgear_patch(
       4) Refits female/male headgear NIFs per geometry group (deduplicated per source NIF + category)
       5) Emits zero-conflict ESL ARMA-only plugin(s) + F4SE runtime linker manifest
     """
+    def emit(msg: str):
+        if log_cb is not None:
+            log_cb(msg + "\n")
+        else:
+            print(msg, flush=True)
+
+    def check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Build cancelled by user.")
+
+    t_start = time.perf_counter()
+    emit(f"Indexing loose folders & BA2 archives across {len(asset_roots)} asset root(s)...")
     resolver = VirtualAssetResolver(asset_roots)
     fps: List[AnatomicalFingerprint] = []
     for rp in race_esps:
-        fps.extend(discover_races_in_plugin(rp, resolver))
+        check_cancel()
+        if not os.path.isfile(rp):
+            emit(f"  [WARN] Race plugin not found: {rp}")
+            continue
+        emit(f"Scanning race plugin: {os.path.basename(rp)}...")
+        found_fps = discover_races_in_plugin(rp, resolver)
+        emit(f"  -> {len(found_fps)} gender profile(s) discovered")
+        fps.extend(found_fps)
 
     # Group fingerprints by race -> {gender: fp}
     by_race: Dict[Tuple[str, int, str], Dict[str, AnatomicalFingerprint]] = {}
     for fp in fps:
         by_race.setdefault((fp.plugin, fp.form_id & 0x00FFFFFF, fp.race_edid), {})[fp.gender] = fp
 
+    if not by_race:
+        raise RuntimeError(
+            "No custom playable adult anthro races with resolvable Head .nif meshes were found in the selected race plugin(s)."
+        )
+
     # Group races that share identical (head_f, eyes_f, head_m, eyes_m) geometry
     geom_groups: Dict[Tuple[str, str, str, str], dict] = {}
     refitter_cache: Dict[Tuple[str, str], AgnosticHeadgearRefitter] = {}
 
+    emit(f"Building anatomical collision hulls for {len(by_race)} race(s)...")
     for (r_plug, r_local, r_edid), gmap in sorted(by_race.items(), key=lambda kv: kv[0][2].lower()):
+        check_cancel()
         fp_f = gmap.get("female") or gmap.get("male")
         fp_m = gmap.get("male") or gmap.get("female")
         if not fp_f or not fp_m:
@@ -730,7 +1047,12 @@ def build_headgear_patch(
                 hraw = resolver.read_bytes(fp.head_nif, prefix="meshes")
                 eraw = resolver.read_bytes(fp.eyes_nif, prefix="meshes") if fp.eyes_nif else None
                 if hraw:
-                    refitter_cache[ck] = AgnosticHeadgearRefitter(hraw, eraw)
+                    rf = AgnosticHeadgearRefitter(hraw, eraw, tweaks=tweaks)
+                    refitter_cache[ck] = rf
+                    emit(
+                        f"  Head hull ready: {os.path.basename(fp.head_nif)} "
+                        f"(eyeZ={rf.eye_z:+.1f}, crownZ={rf.seg['crown_z']:.1f}, snoutY={rf.seg['snout_tip_y']:.1f})"
+                    )
         if ck_f not in refitter_cache or ck_m not in refitter_cache:
             continue
 
@@ -746,10 +1068,14 @@ def build_headgear_patch(
         )
         grp["races"].append((r_plug, r_local, r_edid))
 
+    emit(f"Grouped {len(by_race)} race(s) into {len(geom_groups)} unique head geometry group(s).")
+
     # Load all ARMAs across all gear_esps (cross-master resolvable!)
     all_armas: Dict[Tuple[str, int], Tuple[str, List[str], List[Tuple[bytes, bytes]]]] = {}
     gear_armos_by_plugin: List[Tuple[str, List[str], Dict[int, Tuple[int, List[Tuple[bytes, bytes]]]]]] = []
+    emit(f"Scanning {len(gear_esps)} headgear plugin(s)...")
     for gp in gear_esps:
+        check_cancel()
         if not os.path.isfile(gp):
             continue
         g_masters, grecs = scan_plugin_records_with_flags(gp, {b"ARMO", b"ARMA"})
@@ -854,17 +1180,25 @@ def build_headgear_patch(
             break
 
     os.makedirs(out_dir, exist_ok=True)
+    total_armas = len(target_armas)
+    emit(f"Found {matched_armos} headgear item(s) ({total_armas} unique ARMA model(s)) -> refitting across {len(geom_groups)} geometry group(s)...")
+    if progress_cb is not None:
+        progress_cb(0, max(total_armas, 1))
 
     # Deduplicate refitted NIFs on disk by (geom_group_slug, gender, source_nif_sha1, bod2_category_hint)
     nif_out_cache: Dict[Tuple[str, str, str, int], Tuple[str, dict]] = {}
     arma_specs: List[dict] = []
     qa_rows: List[dict] = []
     nifs_written = 0
+    t_loop = time.perf_counter()
 
-    for _arma_key, item in target_armas.items():
+    for item_idx, (_arma_key, item) in enumerate(target_armas.items(), 1):
+        check_cancel()
         raw_f = resolver.read_bytes(item["female_nif"] or item["male_nif"], prefix="meshes")
         raw_m = resolver.read_bytes(item["male_nif"] or item["female_nif"], prefix="meshes")
         if not raw_f and not raw_m:
+            if progress_cb is not None:
+                progress_cb(item_idx, max(total_armas, 1))
             continue
         f_bytes = raw_f or raw_m
         m_bytes = raw_m or raw_f
@@ -875,8 +1209,10 @@ def build_headgear_patch(
         a_slug = slug(item["arma_edid"]) or slug(item["sample_armo_edid"]) or f"Headgear_{f_hash}"
         f_base = slug(os.path.splitext(os.path.basename(item["female_nif"] or item["male_nif"]))[0]) or a_slug
         m_base = slug(os.path.splitext(os.path.basename(item["male_nif"] or item["female_nif"]))[0]) or a_slug
+        last_cat = ""
 
         for _gkey, grp in geom_groups.items():
+            check_cancel()
             # Filter out any race in this group that already has a hand-crafted ARMA on these ARMOs
             eligible_races = [
                 (rp, rl, re_) for (rp, rl, re_) in grp["races"]
@@ -906,6 +1242,7 @@ def build_headgear_patch(
                 nif_out_cache[ck_f] = (rel_f, st_f)
             if not rel_f:
                 continue
+            last_cat = st_f["category"]
 
             # Male NIF refit (reuse female output directly if head refitter & source NIF are identical!)
             if rf_m is rf_f and same_src_nif:
@@ -947,6 +1284,18 @@ def build_headgear_patch(
                 "pct_penetrating": max(st_f["pct_penetrating"], st_m["pct_penetrating"]),
             })
 
+        if progress_cb is not None:
+            progress_cb(item_idx, max(total_armas, 1))
+        elapsed = time.perf_counter() - t_loop
+        eta = (elapsed / item_idx) * (total_armas - item_idx) if item_idx > 0 else 0.0
+        cat_tag = f" ({last_cat})" if last_cat else " (skipped)"
+        emit(
+            f"  [{item_idx:3d}/{total_armas}] {item['sample_armo_edid']}{cat_tag} | "
+            f"{nifs_written} NIFs | {int(elapsed)}s elapsed, ~{int(eta)}s left"
+        )
+
+    emit(f"Writing ESL ARMA plugin(s) & F4SE linker manifest ({len(arma_specs)} ARMAs, {time.perf_counter()-t_start:.1f}s)...")
+
     # Auto-shard into strictly ESL-flagged (<= 2000 ARMAs) ARMA-only plugins
     esp_paths: List[str] = []
     all_links: List[Tuple[str, int, int, str, int]] = []
@@ -985,6 +1334,42 @@ def build_headgear_patch(
     }
 
 
+def format_build_summary(summary: dict) -> str:
+    lines = [
+        f"AnthroCore Headgear Refit complete: races={summary['races_processed']} ({summary['geometry_groups']} geom groups), "
+        f"ARMOs={summary['items_refitted']}, ARMAs={summary['arma_created']}, NIFs={summary['nifs_written']}, "
+        f"ESLs={len(summary['esp_paths'])}, links={summary['links_written']}"
+    ]
+    for ep in summary["esp_paths"]:
+        lines.append(f"  ESL -> {ep}")
+    lines.append(f"  Manifest -> {summary['manifest_path']}")
+    if summary["qa"]:
+        pens = [r["pct_penetrating"] for r in summary["qa"]]
+        clears = [r["min_clearance"] for r in summary["qa"]]
+        lines.append(
+            f"  QA ({len(summary['qa'])} ARMA fits): median_pen={np.median(pens):.2f}%, "
+            f"worst_pen={max(pens):.2f}%, median_min_clear={np.median(clears):.3f}"
+        )
+        by_cat: Dict[str, List[dict]] = {}
+        for r in summary["qa"]:
+            by_cat.setdefault(r["category"], []).append(r)
+        for cat, rows in sorted(by_cat.items()):
+            cpens = [x["pct_penetrating"] for x in rows]
+            cclears = [x["min_clearance"] for x in rows]
+            lines.append(
+                f"    {cat:12s}: {len(rows):4d} fits | median_pen={np.median(cpens):.2f}% "
+                f"worst_pen={max(cpens):.2f}% median_clear={np.median(cclears):+.3f}"
+            )
+        worst = sorted(summary["qa"], key=lambda r: (-r["pct_penetrating"], r["min_clearance"]))[:10]
+        lines.append("  Top 10 tightest fits:")
+        for r in worst:
+            lines.append(
+                f"    [{r['group']:20s}] {r['item']:34s} ({r['category']:11s}) "
+                f"minClear={r['min_clearance']:+.2f} pen={r['pct_penetrating']:.1f}%"
+            )
+    return "\n".join(lines) + "\n"
+
+
 def main():
     ap = argparse.ArgumentParser(description="AnthroCore Zero-Conflict Race-Agnostic Headgear Refitter")
     ap.add_argument("--race-esp", action="append", required=True, help="Plugin(s) defining custom playable races")
@@ -995,6 +1380,12 @@ def main():
     ap.add_argument("--patch-name", default="AnthroCore_HeadgearRefits", help="Base name for ESL plugin(s) and manifest")
     ap.add_argument("--max-items", type=int, default=0, help="Limit number of headgear ARMOs (0 = all)")
     ap.add_argument("--categories", default="", help="Comma-separated filter: eyewear,mask,hat,full_helmet")
+    ap.add_argument("--offset-x", type=float, default=0.0, help="Manual X offset (left/right) in FO4 units")
+    ap.add_argument("--offset-y", type=float, default=0.0, help="Manual Y offset (back/forward) in FO4 units")
+    ap.add_argument("--offset-z", type=float, default=0.0, help="Manual Z offset (down/up) in FO4 units")
+    ap.add_argument("--scale-mult", type=float, default=1.0, help="Manual uniform scale multiplier (default 1.0)")
+    ap.add_argument("--snout-mult", type=float, default=1.0, help="Snout push multiplier (default 1.0)")
+    ap.add_argument("--clearance-add", type=float, default=0.0, help="Additional collision clearance margin in FO4 units")
     args = ap.parse_args()
 
     gear_esps = list(args.gear_esp)
@@ -1013,33 +1404,19 @@ def main():
         roots.append(args.fo4_data)
 
     cats = {c.strip().lower() for c in args.categories.split(",") if c.strip()} or None
+    tweaks = {
+        "offset_x": args.offset_x,
+        "offset_y": args.offset_y,
+        "offset_z": args.offset_z,
+        "scale_mult": args.scale_mult,
+        "snout_mult": args.snout_mult,
+        "clearance_add": args.clearance_add,
+    }
     summary = build_headgear_patch(
         args.race_esp, gear_esps, roots, args.out_dir,
-        max_items=args.max_items, categories=cats, patch_esp_base=args.patch_name,
+        max_items=args.max_items, categories=cats, patch_esp_base=args.patch_name, tweaks=tweaks,
     )
-    print(
-        f"AnthroCore Headgear Refit complete: races={summary['races_processed']} ({summary['geometry_groups']} geom groups), "
-        f"ARMOs={summary['items_refitted']}, ARMAs={summary['arma_created']}, NIFs={summary['nifs_written']}, "
-        f"ESLs={len(summary['esp_paths'])}, links={summary['links_written']}"
-    )
-    for ep in summary["esp_paths"]:
-        print(f"  ESL -> {ep}")
-    print(f"  Manifest -> {summary['manifest_path']}")
-    if summary["qa"]:
-        pens = [r["pct_penetrating"] for r in summary["qa"]]
-        clears = [r["min_clearance"] for r in summary["qa"]]
-        print(f"  QA ({len(summary['qa'])} ARMA fits): median_pen={np.median(pens):.2f}%, worst_pen={max(pens):.2f}%, median_min_clear={np.median(clears):.3f}")
-        by_cat: Dict[str, List[dict]] = {}
-        for r in summary["qa"]:
-            by_cat.setdefault(r["category"], []).append(r)
-        for cat, rows in sorted(by_cat.items()):
-            cpens = [x["pct_penetrating"] for x in rows]
-            cclears = [x["min_clearance"] for x in rows]
-            print(f"    {cat:12s}: {len(rows):4d} fits | median_pen={np.median(cpens):.2f}% worst_pen={max(cpens):.2f}% median_clear={np.median(cclears):+.3f}")
-        worst = sorted(summary["qa"], key=lambda r: (-r["pct_penetrating"], r["min_clearance"]))[:10]
-        print("  Top 10 tightest fits:")
-        for r in worst:
-            print(f"    [{r['group']:20s}] {r['item']:34s} ({r['category']:11s}) minClear={r['min_clearance']:+.2f} pen={r['pct_penetrating']:.1f}%")
+    print(format_build_summary(summary), end="", flush=True)
 
 
 if __name__ == "__main__":

@@ -752,7 +752,7 @@ namespace AnthroCore
 			true);
 	}
 
-	void RacePicker::ResetSessionState()
+	void RacePicker::ResetSessionState(bool a_isNewGame)
 	{
 		bool releaseLock = false;
 		bool unhidePlayer = false;
@@ -770,6 +770,10 @@ namespace AnthroCore
 			_stage = Stage::kIdle;
 			_headsUpShownThisSession = false;
 			_userSkippedMQ101 = false;
+			_isFreshNewGame = a_isNewGame;
+			_altStartHeadsUpShown = false;
+			_altStartSkipped = false;
+			_altStartWaitExitSanctuary = false;
 			_standaloneMode = false;
 			_reopenLooksMenuAfterSwap = false;
 			_reopenedLooksMenuOpened = false;
@@ -983,7 +987,9 @@ namespace AnthroCore
 	bool RacePicker::IsInMQ101MirrorWindow() const
 	{
 		const auto* mq101 = RE::TESForm::GetFormByID<RE::TESQuest>(kMQ101QuestFormID);
-		if (!mq101 || mq101->currentStage >= kMQ101PostMirrorStageCutoff) {
+		// Must be actively in MQ101's pre-war bathroom mirror window (stage 1..34).
+		// Rejects stage 0 (unstarted/bypassed by alternate-start mods like SKK Synthetic Player / Start Me Up).
+		if (!mq101 || mq101->currentStage == 0u || mq101->currentStage >= kMQ101PostMirrorStageCutoff) {
 			return false;
 		}
 		// Once MQ101PlayerScript::OnGetUp completes the bathroom mirror, it sets Tutorial stage 2025.
@@ -992,6 +998,26 @@ namespace AnthroCore
 			if (tut->currentStage >= kTutorialMirrorDoneStage) {
 				return false;
 			}
+		}
+		// Confirm the player is physically in Pre-War SanctuaryHillsWorld (0x000A7FF4),
+		// never an alternate-start chargen interior/cell.
+		constexpr std::uint32_t kSanctuaryHillsWorldFormID = 0x000A7FF4u;
+		const auto* player = RE::PlayerCharacter::GetSingleton();
+		const auto* cell = player ? player->GetParentCell() : nullptr;
+		if (!cell || cell->IsInterior() || !cell->worldSpace ||
+			cell->worldSpace->formID != kSanctuaryHillsWorldFormID) {
+			return false;
+		}
+		// Confirm a live MQ101 spouse is actually present in the bathroom (hybrid alt-starts
+		// like SKK Synthetic Player reuse SanctuaryHillsWorld without a spouse and run their own
+		// terminal sequence, so they must take the Alternate-Start path instead).
+		const auto* spouseM = FindLiveMQ101Spouse(true);
+		const auto* spouseF = FindLiveMQ101Spouse(false);
+		const bool hasLiveSpouse =
+			(spouseM && spouseM->Get3D() != nullptr) ||
+			(spouseF && spouseF->Get3D() != nullptr);
+		if (!hasLiveSpouse) {
+			return false;
 		}
 		return true;
 	}
@@ -1065,10 +1091,18 @@ namespace AnthroCore
 		}
 
 		if (a_event.opening) {
-			// Mirror #1 opening in MQ101 -> show blocking modal heads-up right over the mirror
-			if (!_headsUpShownThisSession && _stage == Stage::kIdle && IsInMQ101MirrorWindow()) {
-				_headsUpShownThisSession = true;
-				_pendingMainThreadAction = [this]() { ShowMQ101MirrorHeadsUp(); };
+			if (_stage == Stage::kIdle) {
+				if (!_headsUpShownThisSession && IsInMQ101MirrorWindow()) {
+					// Mirror #1 opening in MQ101 -> show blocking modal heads-up right over the mirror
+					_headsUpShownThisSession = true;
+					_pendingMainThreadAction = [this]() { ShowMQ101MirrorHeadsUp(); };
+				} else if (_isFreshNewGame && !_altStartHeadsUpShown && !_altStartSkipped &&
+						   _persistedPlayerRaceFormID == 0u && !IsInMQ101MirrorWindow()) {
+					// Alternate-start / non-mirror LooksMenu opening on a fresh New Game ->
+					// inform the user immediately and wait for the alt-start mod to finish before prompting.
+					_altStartHeadsUpShown = true;
+					_pendingMainThreadAction = [this]() { ShowAltStartHeadsUp(); };
+				}
 			}
 		} else {
 			// Mirror #1 just closed -> capture mirror-facing anchor position/yaw before player moves,
@@ -1082,6 +1116,11 @@ namespace AnthroCore
 				_stage = Stage::kWaitAfterMirrorClose;
 				_mirrorExitElapsed = 0.0f;
 				_mirrorPostClearTimer = 0.0f;
+			} else if (_altStartHeadsUpShown && !_altStartSkipped && _stage == Stage::kIdle) {
+				// Alternate-start LooksMenu just closed -> wait until the alt-start mod finishes
+				// its own setup menus/teleports/fades and hands control to the player.
+				_stage = Stage::kWaitForAltStartSettle;
+				_delayTimer = 2.0f;
 			}
 		}
 		return RE::BSEventNotifyControl::kContinue;
@@ -1155,6 +1194,7 @@ namespace AnthroCore
 				// Waiting for Tutorial >= 2025 (+0.15s) guarantees MQ101EnableLayer is unlocked before
 				// our modal picker pauses game time; non-vanilla setups fall back to !inFurn && !inCharGen.
 				_mirrorExitElapsed += a_delta;
+				auto* ui = RE::UI::GetSingleton();
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				const bool inFurniture = (player && player->currentProcess)
 					? static_cast<bool>(player->currentProcess->GetOccupiedFurniture())
@@ -1163,26 +1203,78 @@ namespace AnthroCore
 				const auto* tut = RE::TESForm::GetFormByID<RE::TESQuest>(kTutorialQuestFormID);
 				const std::uint16_t tutStage = tut ? tut->currentStage : 0u;
 				const bool tutorialMirrorDone = tutStage >= kTutorialMirrorDoneStage;
+				const bool terminalOpened = ui && ui->GetMenuOpen("TerminalMenu");
 
-				if (tutorialMirrorDone || (!inFurniture && !inCharGen)) {
+				if (tutorialMirrorDone) {
 					_mirrorPostClearTimer += a_delta;
+					if (_mirrorPostClearTimer >= 0.05f) {
+						const float elapsed = _mirrorExitElapsed;
+						_stage = Stage::kPickPlayerSpecies;
+						_standaloneMode = false;
+						_reopenLooksMenuAfterSwap = true;
+						action = [this, elapsed, inFurniture, inCharGen, tutStage]() {
+							F4SE::log::info(
+								"MQ101 mirror teardown complete (elapsed={:.2f}s, tutStage={}, inFurn={}, charGenFlag={}); opening species picker",
+								elapsed, tutStage, inFurniture, inCharGen);
+							ShowSpeciesPage(false, 0);
+						};
+					}
 				} else {
 					_mirrorPostClearTimer = 0.0f;
+					// In vanilla MQ101, OnGetUp sets Tutorial >= 2025 within ~0.6s.
+					// If TerminalMenu opens or 2.0s pass without Tutorial reaching 2025 (e.g. SKK
+					// Synthetic Player hijacking the bathroom for its setup terminal), hand off
+					// cleanly to Alternate-Start settle wait instead of interrupting the terminal!
+					if (terminalOpened || _mirrorExitElapsed >= 2.0f) {
+						const float elapsed = _mirrorExitElapsed;
+						_stage = Stage::kWaitForAltStartSettle;
+						_standaloneMode = true;
+						_altStartWaitExitSanctuary = true;
+						_delayTimer = 2.0f;
+						action = [elapsed, tutStage, terminalOpened]() {
+							F4SE::log::info(
+								"MQ101 mirror hijacked by alternate-start mod (elapsed={:.2f}s, tutStage={}, termOpen={}); waiting until player leaves Pre-War Sanctuary",
+								elapsed, tutStage, terminalOpened);
+						};
+					}
 				}
-
-				const float neededGrace = tutorialMirrorDone ? 0.05f : 1.25f;
-				constexpr float kMaxMirrorWaitSec = 5.00f;
-				if (_mirrorPostClearTimer >= neededGrace || _mirrorExitElapsed >= kMaxMirrorWaitSec) {
-					const float elapsed = _mirrorExitElapsed;
-					_stage = Stage::kPickPlayerSpecies;
-					_standaloneMode = false;
-					_reopenLooksMenuAfterSwap = true;
-					action = [this, elapsed, inFurniture, inCharGen, tutStage]() {
-						F4SE::log::info(
-							"MQ101 mirror teardown complete (elapsed={:.2f}s, tutStage={}, inFurn={}, charGenFlag={}); opening species picker",
-							elapsed, tutStage, inFurniture, inCharGen);
-						ShowSpeciesPage(false, 0);
-					};
+			} else if (_stage == Stage::kWaitForAltStartSettle) {
+				// Wait until the alternate-start mod finishes all setup menus, terminals, furniture
+				// animations (e.g. typing on SKK Synthetic Player's setup terminal), fades, teleports,
+				// and chargen locks, leaving the player standing freely in live gameplay for 2.0s straight.
+				auto* ui = RE::UI::GetSingleton();
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				const bool busyMenu = !ui || ui->menuMode ||
+					ui->GetMenuOpen("LooksMenu") ||
+					ui->GetMenuOpen("MessageBoxMenu") ||
+					ui->GetMenuOpen("LoadingMenu") ||
+					ui->GetMenuOpen("FaderMenu") ||
+					ui->GetMenuOpen("TerminalMenu") ||
+					ui->GetMenuOpen("DialogueMenu") ||
+					ui->GetMenuOpen("PauseMenu");
+				const bool inFurniture = (player && player->currentProcess)
+					? static_cast<bool>(player->currentProcess->GetOccupiedFurniture())
+					: false;
+				constexpr std::uint32_t kSanctuaryHillsWorldFormID = 0x000A7FF4u;
+				const auto* cell = player ? player->GetParentCell() : nullptr;
+				const bool stillInPrewarSanctuary = _altStartWaitExitSanctuary &&
+					cell && !cell->IsInterior() && cell->worldSpace &&
+					cell->worldSpace->formID == kSanctuaryHillsWorldFormID;
+				const bool playerReady = player && player->Get3D() != nullptr && player->byCharGenFlag == 0 &&
+					!inFurniture && !stillInPrewarSanctuary;
+				if (busyMenu || !playerReady) {
+					_delayTimer = 2.0f;
+				} else {
+					_delayTimer -= a_delta;
+					if (_delayTimer <= 0.0f) {
+						_stage = Stage::kIdle;
+						_isFreshNewGame = false;
+						_altStartWaitExitSanctuary = false;
+						action = [this]() {
+							F4SE::log::info("Alternate-start setup settled in live gameplay; offering AnthroCore species picker");
+							ShowAltStartPickerPrompt();
+						};
+					}
 				}
 			} else if (_stage == Stage::kWaitFor3DReloadThenReframeCamera) {
 				_delayTimer -= a_delta;
@@ -1389,6 +1481,79 @@ namespace AnthroCore
 			"Got It - Select Sex",
 			"Stay Human (Skip)",
 			nullptr,
+			nullptr,
+			true);
+	}
+
+	void RacePicker::ShowAltStartHeadsUp()
+	{
+		auto* mgr = RE::MessageMenuManager::GetSingleton();
+		if (!mgr) {
+			return;
+		}
+
+		constexpr auto kHeader = "AnthroCore - Alternate Start Detected";
+		constexpr auto kBody =
+			"AnthroCore detected an alternate-start character creator (e.g. SKK Synthetic Player or Start Me Up).\n\n"
+			"1. Select your Male or Female sex and finish any setup terminal/teleport first (ignore human face sculpting for now).\n"
+			"2. Once you are standing freely in the world (off any terminal), AnthroCore will prompt you to choose your species and reopen customization.";
+
+		auto* cb = new LambdaMessageCallback([this](std::uint8_t a_btn) {
+			std::scoped_lock lk(_mutex);
+			if (a_btn == 1) {
+				_altStartSkipped = true;
+				_isFreshNewGame = false;
+				_stage = Stage::kIdle;
+				F4SE::log::info("User chose Stay Human (Skip) at alternate-start LooksMenu heads-up");
+			}
+		});
+
+		mgr->Create(
+			kHeader,
+			kBody,
+			cb,
+			RE::WARNING_TYPES::kInGameMessage,
+			"Got It",
+			"Stay Human (Skip)",
+			nullptr,
+			nullptr,
+			true);
+	}
+
+	void RacePicker::ShowAltStartPickerPrompt()
+	{
+		auto* mgr = RE::MessageMenuManager::GetSingleton();
+		if (!mgr) {
+			return;
+		}
+
+		constexpr auto kHeader = "AnthroCore - Choose Your Species";
+		constexpr auto kBody =
+			"Are you finished with alternate-start setup (including any setup terminal) and ready to choose your AnthroCore species?";
+
+		auto* cb = new LambdaMessageCallback([this](std::uint8_t a_btn) {
+			if (a_btn == 0) {
+				OpenStandalonePlayerPicker();
+			} else if (a_btn == 1) {
+				std::scoped_lock lk(_mutex);
+				_stage = Stage::kWaitForAltStartSettle;
+				_delayTimer = 5.0f;
+				F4SE::log::info("User deferred alternate-start species prompt until setup/terminal completes");
+			} else {
+				std::scoped_lock lk(_mutex);
+				_altStartSkipped = true;
+				F4SE::log::info("User chose Stay Human (Skip) at post-alternate-start species prompt");
+			}
+		});
+
+		mgr->Create(
+			kHeader,
+			kBody,
+			cb,
+			RE::WARNING_TYPES::kInGameMessage,
+			"Choose Species Now",
+			"Wait (Still Doing Setup)",
+			"Stay Human (Skip)",
 			nullptr,
 			true);
 	}

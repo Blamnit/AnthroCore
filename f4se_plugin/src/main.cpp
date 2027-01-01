@@ -161,8 +161,11 @@ namespace
 			AnthroCore::MenuFrameworkUI::TryRegister();
 			break;
 		case F4SE::MessagingInterface::kPreLoadGame:
+			AnthroCore::RacePicker::GetSingleton().ResetSessionState(false);
+			AnthroCore::RuntimeController::GetSingleton().ClearRuntimeState();
+			break;
 		case F4SE::MessagingInterface::kNewGame:
-			AnthroCore::RacePicker::GetSingleton().ResetSessionState();
+			AnthroCore::RacePicker::GetSingleton().ResetSessionState(true);
 			AnthroCore::RuntimeController::GetSingleton().ClearRuntimeState();
 			break;
 		case F4SE::MessagingInterface::kGameDataReady:
@@ -218,7 +221,7 @@ extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Query(
 extern "C" __declspec(dllexport) bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* a_f4se)
 {
 	F4SE::Init(a_f4se);
-	F4SE::log::info("AnthroCore F4SE plugin v0.1.0 loading (runtime {})", a_f4se->RuntimeVersion().string());
+	F4SE::log::info("AnthroCore F4SE plugin v0.1.2 loading (runtime {})", a_f4se->RuntimeVersion().string());
 
 	if (const auto* messaging = F4SE::GetMessagingInterface()) {
 		messaging->RegisterListener(OnF4SEMessage);

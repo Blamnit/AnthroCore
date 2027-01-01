@@ -41,6 +41,22 @@ jobs:
           Write-Host "SHA256: $hash"
           "$hash  AnthroCore.dll" | Out-File -Encoding ascii f4se_plugin/build/AnthroCore.dll.sha256
 
+      - name: Build standalone AnthroCore_HeadgearRefitter.exe
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade numpy pyinstaller
+          python -m PyInstaller --noconfirm --clean --onefile --windowed `
+            --name AnthroCore_HeadgearRefitter `
+            --paths tools `
+            --hidden-import anthro_anatomy `
+            --hidden-import refit_headgear `
+            --hidden-import nif_tool `
+            --hidden-import fo4_nif_mesh `
+            --distpath dist/Tools `
+            --workpath work/pyinstaller_build `
+            --specpath work/pyinstaller_build `
+            tools/refit_headgear_gui.py
+
       - name: Stage release package
         shell: pwsh
         run: |
