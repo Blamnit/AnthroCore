@@ -576,7 +576,9 @@ namespace AnthroCore
 
 				const std::uint32_t newSlots = arma->BGSBipedObjectForm::GetFilledSlots();
 				bool alreadyLinked = false;
-				std::int8_t maxHumanPrio[2] = { 0, 0 };
+				bool foundHumanPrio = false;
+				std::uint8_t minHumanPrio[2] = { 255u, 255u };
+				std::uint16_t resolvedIndex = indx;
 
 				// Collect all races targeted by this injected ARMA (primary + additionalRaces)
 				std::vector<const RE::TESRace*> targetRaces;
@@ -586,12 +588,14 @@ namespace AnthroCore
 				}
 				std::vector<bool> raceCovered(targetRaces.size(), false);
 
-				// Track the first HumanRace-targeting ARMA in modelArray.
+				// Track the first HumanRace-targeting ARMA in modelArray that shares headgear slots
+				// (fallback to first HumanRace ARMA overall if none overlapped).
 				// Fallout 4's engine iterates ARMO::modelArray top-to-bottom and returns the first
 				// matching ARMA; for races using HumanRace as armorParentRace, custom-race ARMAs
 				// MUST sit above the HumanRace ARMA (while staying below any pre-existing hand-crafted
 				// custom-race ARMAs already at the top of modelArray).
 				std::uint32_t insertIdx = armo->modelArray.size();
+				std::uint32_t firstAnyHumanIdx = armo->modelArray.size();
 
 				for (std::uint32_t idx = 0; idx < armo->modelArray.size(); ++idx) {
 					const auto* ea = armo->modelArray[idx].armorAddon;
@@ -601,16 +605,21 @@ namespace AnthroCore
 						break;
 					}
 					const bool targetsHuman = armaTargetsRace(ea, _humanRace);
-					if (targetsHuman && insertIdx == armo->modelArray.size()) {
-						insertIdx = idx;
+					if (targetsHuman && firstAnyHumanIdx == armo->modelArray.size()) {
+						firstAnyHumanIdx = idx;
 					}
 
 					const std::uint32_t eaSlots = ea->BGSBipedObjectForm::GetFilledSlots();
 					if ((eaSlots & newSlots) == 0) continue;
 
 					if (targetsHuman) {
-						maxHumanPrio[0] = std::max(maxHumanPrio[0], ea->data.priorities[0]);
-						maxHumanPrio[1] = std::max(maxHumanPrio[1], ea->data.priorities[1]);
+						if (insertIdx == armo->modelArray.size()) {
+							insertIdx = idx;
+							resolvedIndex = armo->modelArray[idx].index;
+						}
+						foundHumanPrio = true;
+						minHumanPrio[0] = std::min(minHumanPrio[0], static_cast<std::uint8_t>(ea->data.priorities[0]));
+						minHumanPrio[1] = std::min(minHumanPrio[1], static_cast<std::uint8_t>(ea->data.priorities[1]));
 					} else {
 						for (std::size_t ri = 0; ri < targetRaces.size(); ++ri) {
 							if (!raceCovered[ri] && armaTargetsRace(ea, targetRaces[ri])) {
@@ -618,6 +627,9 @@ namespace AnthroCore
 							}
 						}
 					}
+				}
+				if (insertIdx == armo->modelArray.size()) {
+					insertIdx = firstAnyHumanIdx;
 				}
 
 				const bool allRacesAlreadyCovered = std::all_of(
@@ -627,18 +639,22 @@ namespace AnthroCore
 					continue;
 				}
 
-				// Guarantee strictly higher priority than HumanRace's ARMA as well
+				// In Fallout 4, LOWER ARMA DNAM priority wins slot ties (0 beats 1).
+				// Clamp injected ARMA priority <= HumanRace's priority (0 on vanilla headgear) so
+				// HumanRace never overrides our top-of-list custom ARMA — even for existing ESPs
+				// built with priority 1.
+				const std::uint8_t targetPrio[2] = {
+					foundHumanPrio ? minHumanPrio[0] : static_cast<std::uint8_t>(0u),
+					foundHumanPrio ? minHumanPrio[1] : static_cast<std::uint8_t>(0u),
+				};
 				for (int s = 0; s < 2; ++s) {
-					const std::int8_t needed = (maxHumanPrio[s] < 127)
-						? static_cast<std::int8_t>(maxHumanPrio[s] + 1)
-						: static_cast<std::int8_t>(127);
-					if (arma->data.priorities[s] < needed) {
-						arma->data.priorities[s] = needed;
+					if (static_cast<std::uint8_t>(arma->data.priorities[s]) > targetPrio[s]) {
+						arma->data.priorities[s] = static_cast<std::int8_t>(targetPrio[s]);
 					}
 				}
 
 				RE::TESObjectARMO::ArmorAddon entry{};
-				entry.index = indx;
+				entry.index = resolvedIndex;
 				entry.armorAddon = arma;
 				armo->modelArray.push_back(entry);
 				if (insertIdx + 1 < armo->modelArray.size()) {

@@ -83,15 +83,27 @@ def deploy(
                 shutil.copy2(src, dst)
 
     if mo2_dst:
-        if os.path.exists(mo2_dst):
-            shutil.rmtree(mo2_dst)
-        shutil.copytree(stage, mo2_dst)
-        with open(os.path.join(mo2_dst, "meta.ini"), "w", encoding="utf-8") as f:
-            f.write(
-                "[General]\nmodid=0\nversion=0.1.2\ncategory=\"-1,\"\n"
-                "comments=AnthroCore — Race-Agnostic Fallout 4 Anthro Runtime & Headgear Framework\n"
-            )
-        print(f"Deployed MO2 mod -> {mo2_dst}")
+        # Non-destructive in-place deploy: never rmtree(mo2_dst) so a locked file (e.g. an open
+        # Refitter EXE) can NEVER half-wipe F4SE/Plugins/AnthroCore.dll or Scripts/, and user
+        # configs/logs inside the MO2 mod folder are always preserved.
+        os.makedirs(mo2_dst, exist_ok=True)
+        for root_d, _, files in os.walk(stage):
+            for fn in files:
+                src = os.path.join(root_d, fn)
+                rel = os.path.relpath(src, stage)
+                dst = os.path.join(mo2_dst, rel)
+                if fn.lower() == "anthrocore.ini" and os.path.isfile(dst):
+                    continue  # Preserve user-edited AnthroCore.ini
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
+        meta_path = os.path.join(mo2_dst, "meta.ini")
+        if not os.path.isfile(meta_path):
+            with open(meta_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "[General]\nmodid=0\nversion=0.1.3\ncategory=\"-1,\"\n"
+                    "comments=AnthroCore — Race-Agnostic Fallout 4 Anthro Runtime & Headgear Framework\n"
+                )
+        print(f"Deployed MO2 mod (in-place) -> {mo2_dst}")
 
     if zip_path:
         _pack_zip(stage, zip_path)

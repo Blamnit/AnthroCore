@@ -71,7 +71,7 @@ ARMOR_TYPE_POWER_KW = 0x0004D8A1
 ARMO_FLAG_NON_PLAYABLE = 0x00000004
 FO4_INTERNAL_VER = 131
 MAX_ARMAS_PER_ESL = 2000  # Strict margin under FO4 ESL limit (0x800..0xFFF = 2048)
-ENGINE_CACHE_VERSION = "0.1.2-v7"
+ENGINE_CACHE_VERSION = "0.1.3-v1"
 BUILD_CACHE_FILENAME = ".anthrocore_build_cache.json"
 
 # Fallback set of vanilla non-humanoid creature/robot races (auto-augmented from RACE ANAM skeletons
@@ -1537,7 +1537,10 @@ def write_esl_arma_shard(
             elif k == b"RNAM":
                 new_subs.append((k, struct.pack("<I", primary_rfid)))
             elif k == b"DNAM":
-                new_subs.append((k, bump_dnam_priority(v)))
+                # Preserve exact source ARMA DNAM priority (0 on vanilla headgear).
+                # In Fallout 4, lower DNAM priority wins slot ties (0 beats 1), so bumping
+                # priority to 1 caused HumanRace (0) to override our refitted ARMA!
+                new_subs.append((k, v))
                 has_dnam = True
             elif k == b"MODL":
                 continue  # Replace HumanRace additionalRaces with geometry-group sibling races below
@@ -1567,7 +1570,7 @@ def write_esl_arma_shard(
             new_subs.append((b"MOD3", zstr(sp["rel_f"])))
 
         if not has_dnam:
-            new_subs.append((b"DNAM", struct.pack("<BBHBBHf", 1, 1, 0, 0, 0, 0, 0.0)))
+            new_subs.append((b"DNAM", struct.pack("<BBHBBHf", 0, 0, 0, 0, 0, 0, 0.0)))
 
         # Emit sibling races sharing this exact head geometry into Additional Races (MODL)
         for arf in add_rfids:

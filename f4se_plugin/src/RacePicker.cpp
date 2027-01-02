@@ -774,6 +774,7 @@ namespace AnthroCore
 			_altStartHeadsUpShown = false;
 			_altStartSkipped = false;
 			_altStartWaitExitSanctuary = false;
+			_altStartSawTerminal = false;
 			_standaloneMode = false;
 			_reopenLooksMenuAfterSwap = false;
 			_reopenedLooksMenuOpened = false;
@@ -1116,6 +1117,7 @@ namespace AnthroCore
 				_stage = Stage::kWaitAfterMirrorClose;
 				_mirrorExitElapsed = 0.0f;
 				_mirrorPostClearTimer = 0.0f;
+				_altStartSawTerminal = false;
 			} else if (_altStartHeadsUpShown && !_altStartSkipped && _stage == Stage::kIdle) {
 				// Alternate-start LooksMenu just closed -> wait until the alt-start mod finishes
 				// its own setup menus/teleports/fades and hands control to the player.
@@ -1188,14 +1190,24 @@ namespace AnthroCore
 				action = std::move(_pendingMainThreadAction);
 			} else if (_stage == Stage::kWaitAfterMirrorClose) {
 				// Wait until MQ101PlayerScript::OnGetUp(FaceGenSink) completes:
-				// In vanilla Fallout 4, OnGetUp runs Utility.Wait(0.25) -> SetInCharGen(false) ->
-				// RequestAutoSave() -> Utility.Wait(0.25) -> MQ101EnableLayer.EnablePlayerControls(...) ->
-				// StopTrackingMirrorGenderSwitch() -> Tutorial.SetStage(2025) -> PrecacheCharGenClear().
-				// Waiting for Tutorial >= 2025 (+0.15s) guarantees MQ101EnableLayer is unlocked before
-				// our modal picker pauses game time; non-vanilla setups fall back to !inFurn && !inCharGen.
-				_mirrorExitElapsed += a_delta;
+				// In vanilla Fallout 4 (and Start Me Up), the bathroom mirror exit animation +
+				// OnGetUp(FaceGenSink) [Utility.Wait(0.25) -> SetInCharGen(false) -> RequestAutoSave() ->
+				// Utility.Wait(0.25) -> MQ101EnableLayer.EnablePlayerControls() -> Tutorial.SetStage(2025)]
+				// typically takes ~3.6-4.5s (longer under heavy script load or slow autosave).
+				// Waiting for Tutorial >= 2025 guarantees MQ101EnableLayer is unlocked before our
+				// modal picker pauses game time; only treat as an alternate-start hijack if
+				// TerminalMenu opens, the player leaves Pre-War Sanctuary, or 8.0s of unpaused
+				// gameplay pass without Tutorial reaching 2025.
 				auto* ui = RE::UI::GetSingleton();
 				auto* player = RE::PlayerCharacter::GetSingleton();
+				const bool pausedMenu = !ui ||
+					ui->GetMenuOpen("PauseMenu") ||
+					ui->GetMenuOpen("LoadingMenu") ||
+					ui->GetMenuOpen("MessageBoxMenu") ||
+					ui->GetMenuOpen("Console");
+				if (!pausedMenu) {
+					_mirrorExitElapsed += a_delta;
+				}
 				const bool inFurniture = (player && player->currentProcess)
 					? static_cast<bool>(player->currentProcess->GetOccupiedFurniture())
 					: false;
@@ -1204,8 +1216,16 @@ namespace AnthroCore
 				const std::uint16_t tutStage = tut ? tut->currentStage : 0u;
 				const bool tutorialMirrorDone = tutStage >= kTutorialMirrorDoneStage;
 				const bool terminalOpened = ui && ui->GetMenuOpen("TerminalMenu");
+				if (terminalOpened) {
+					_altStartSawTerminal = true;
+				}
+				constexpr std::uint32_t kSanctuaryHillsWorldFormID = 0x000A7FF4u;
+				const auto* cell = player ? player->GetParentCell() : nullptr;
+				const bool inPrewarSanctuary =
+					cell && !cell->IsInterior() && cell->worldSpace &&
+					cell->worldSpace->formID == kSanctuaryHillsWorldFormID;
 
-				if (tutorialMirrorDone) {
+				if (tutorialMirrorDone && !terminalOpened) {
 					_mirrorPostClearTimer += a_delta;
 					if (_mirrorPostClearTimer >= 0.05f) {
 						const float elapsed = _mirrorExitElapsed;
@@ -1221,20 +1241,18 @@ namespace AnthroCore
 					}
 				} else {
 					_mirrorPostClearTimer = 0.0f;
-					// In vanilla MQ101, OnGetUp sets Tutorial >= 2025 within ~0.6s.
-					// If TerminalMenu opens or 2.0s pass without Tutorial reaching 2025 (e.g. SKK
-					// Synthetic Player hijacking the bathroom for its setup terminal), hand off
-					// cleanly to Alternate-Start settle wait instead of interrupting the terminal!
-					if (terminalOpened || _mirrorExitElapsed >= 2.0f) {
+					constexpr float kAltStartHijackTimeoutSec = 8.0f;
+					const bool leftSanctuary = (cell != nullptr) && !inPrewarSanctuary;
+					if (terminalOpened || leftSanctuary || _mirrorExitElapsed >= kAltStartHijackTimeoutSec) {
 						const float elapsed = _mirrorExitElapsed;
 						_stage = Stage::kWaitForAltStartSettle;
 						_standaloneMode = true;
-						_altStartWaitExitSanctuary = true;
+						_altStartWaitExitSanctuary = inPrewarSanctuary;
 						_delayTimer = 2.0f;
-						action = [elapsed, tutStage, terminalOpened]() {
+						action = [elapsed, tutStage, terminalOpened, inPrewarSanctuary]() {
 							F4SE::log::info(
-								"MQ101 mirror hijacked by alternate-start mod (elapsed={:.2f}s, tutStage={}, termOpen={}); waiting until player leaves Pre-War Sanctuary",
-								elapsed, tutStage, terminalOpened);
+								"MQ101 mirror hijacked by alternate-start mod (elapsed={:.2f}s, tutStage={}, termOpen={}, inPrewarSanctuary={}); waiting for setup to finish",
+								elapsed, tutStage, terminalOpened, inPrewarSanctuary);
 						};
 					}
 				}
@@ -1244,6 +1262,9 @@ namespace AnthroCore
 				// and chargen locks, leaving the player standing freely in live gameplay for 2.0s straight.
 				auto* ui = RE::UI::GetSingleton();
 				auto* player = RE::PlayerCharacter::GetSingleton();
+				if (ui && ui->GetMenuOpen("TerminalMenu")) {
+					_altStartSawTerminal = true;
+				}
 				const bool busyMenu = !ui || ui->menuMode ||
 					ui->GetMenuOpen("LooksMenu") ||
 					ui->GetMenuOpen("MessageBoxMenu") ||
@@ -1257,23 +1278,49 @@ namespace AnthroCore
 					: false;
 				constexpr std::uint32_t kSanctuaryHillsWorldFormID = 0x000A7FF4u;
 				const auto* cell = player ? player->GetParentCell() : nullptr;
-				const bool stillInPrewarSanctuary = _altStartWaitExitSanctuary &&
+				const bool inPrewarSanctuary =
 					cell && !cell->IsInterior() && cell->worldSpace &&
 					cell->worldSpace->formID == kSanctuaryHillsWorldFormID;
-				const bool playerReady = player && player->Get3D() != nullptr && player->byCharGenFlag == 0 &&
-					!inFurniture && !stillInPrewarSanctuary;
-				if (busyMenu || !playerReady) {
-					_delayTimer = 2.0f;
-				} else {
-					_delayTimer -= a_delta;
-					if (_delayTimer <= 0.0f) {
-						_stage = Stage::kIdle;
-						_isFreshNewGame = false;
+
+				// Recovery guard: if extreme script lag caused vanilla MQ101 OnGetUp to finish
+				// after kAltStartHijackTimeoutSec while still in the bathroom (and no TerminalMenu
+				// was ever opened), resume the normal MQ101 species picker cleanly.
+				if (_altStartWaitExitSanctuary && !_altStartSawTerminal && inPrewarSanctuary && !busyMenu) {
+					const auto* tut = RE::TESForm::GetFormByID<RE::TESQuest>(kTutorialQuestFormID);
+					const auto* mq101 = RE::TESForm::GetFormByID<RE::TESQuest>(kMQ101QuestFormID);
+					if (tut && tut->currentStage >= kTutorialMirrorDoneStage &&
+						mq101 && mq101->currentStage < kMQ101PostMirrorStageCutoff) {
+						const std::uint16_t tutStage = tut->currentStage;
+						_stage = Stage::kPickPlayerSpecies;
+						_standaloneMode = false;
 						_altStartWaitExitSanctuary = false;
-						action = [this]() {
-							F4SE::log::info("Alternate-start setup settled in live gameplay; offering AnthroCore species picker");
-							ShowAltStartPickerPrompt();
+						_reopenLooksMenuAfterSwap = true;
+						action = [this, tutStage]() {
+							F4SE::log::info(
+								"MQ101 mirror teardown completed late (tutStage={}); recovering normal species picker",
+								tutStage);
+							ShowSpeciesPage(false, 0);
 						};
+					}
+				}
+
+				if (!action) {
+					const bool stillInPrewarSanctuary = _altStartWaitExitSanctuary && inPrewarSanctuary;
+					const bool playerReady = player && player->Get3D() != nullptr && player->byCharGenFlag == 0 &&
+						!inFurniture && !stillInPrewarSanctuary;
+					if (busyMenu || !playerReady) {
+						_delayTimer = 2.0f;
+					} else {
+						_delayTimer -= a_delta;
+						if (_delayTimer <= 0.0f) {
+							_stage = Stage::kIdle;
+							_isFreshNewGame = false;
+							_altStartWaitExitSanctuary = false;
+							action = [this]() {
+								F4SE::log::info("Alternate-start setup settled in live gameplay; offering AnthroCore species picker");
+								ShowAltStartPickerPrompt();
+							};
+						}
 					}
 				}
 			} else if (_stage == Stage::kWaitFor3DReloadThenReframeCamera) {

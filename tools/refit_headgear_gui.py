@@ -2240,7 +2240,7 @@ class HeadgearRefitGUI(tk.Tk):
                 try:
                     with open(meta_p, "w", encoding="utf-8") as mf:
                         mf.write(
-                            "[General]\nmodid=0\nversion=0.1.2\ncategory=\"-1,\"\n"
+                            "[General]\nmodid=0\nversion=0.1.3\ncategory=\"-1,\"\n"
                             f"comments=AnthroCore Headgear Refits ({patch_name})\n"
                         )
                     mod_folder_name = os.path.basename(os.path.abspath(out_dir))

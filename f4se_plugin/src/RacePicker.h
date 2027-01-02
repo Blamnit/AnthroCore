@@ -129,6 +129,7 @@ namespace AnthroCore
 		bool _altStartHeadsUpShown{ false };
 		bool _altStartSkipped{ false };
 		bool _altStartWaitExitSanctuary{ false };
+		bool _altStartSawTerminal{ false };
 		bool _pickerDisabledForLaunch{ false };
 		bool _conflictWarningShown{ false };
 		bool _standaloneMode{ false };

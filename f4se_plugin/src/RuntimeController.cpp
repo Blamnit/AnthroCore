@@ -215,6 +215,42 @@ namespace AnthroCore
 				armoName ? armoName : "",
 				armo->GetFormID(),
 				modFile);
+
+			// Diagnostic dump of live ARMO::modelArray so any injection/priority/index mismatch is immediately visible
+			const std::uint32_t parentRaceID = (a_race.race && a_race.race->armorParentRace)
+				? a_race.race->armorParentRace->GetFormID()
+				: 0u;
+			std::string dump = fmt::format(
+				"  ARMO diag: armoIdx={} activeArma=0x{:08X} actorRace=0x{:08X} armorParent=0x{:08X} modelArray[{}]:",
+				armo->armorData.index,
+				arma->GetFormID(),
+				a_race.formID,
+				parentRaceID,
+				armo->modelArray.size());
+			for (std::uint32_t mi = 0; mi < armo->modelArray.size(); ++mi) {
+				const auto& ent = armo->modelArray[mi];
+				const auto* ea = ent.armorAddon;
+				if (!ea) {
+					dump += fmt::format(" [{}]=null", mi);
+					continue;
+				}
+				const std::uint32_t rID = ea->formRace ? ea->formRace->GetFormID() : 0u;
+				const char* rEd = (ea->formRace && ea->formRace->formEditorID.c_str()) ? ea->formRace->formEditorID.c_str() : "?";
+				dump += fmt::format(
+					" [{}](idx={},arma=0x{:08X},race=0x{:08X}:{},addRaces={},prio={}/{},slots=0x{:X},m='{}',f='{}')",
+					mi,
+					ent.index,
+					ea->GetFormID(),
+					rID,
+					rEd,
+					ea->additionalRaces.size(),
+					static_cast<int>(ea->data.priorities[0]),
+					static_cast<int>(ea->data.priorities[1]),
+					ea->BGSBipedObjectForm::GetFilledSlots(),
+					ea->bipedModel[0].model.c_str() ? ea->bipedModel[0].model.c_str() : "",
+					ea->bipedModel[1].model.c_str() ? ea->bipedModel[1].model.c_str() : "");
+			}
+			F4SE::log::info("{}", dump);
 		}
 	}
 }
